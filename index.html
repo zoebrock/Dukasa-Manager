@@ -6737,7 +6737,11 @@ function buildWeeklyALForecastData_(weekStartDs){
           leaveType: l.type || 'Annual Leave',
           isPartial,
           start: isPartial ? l.partialStart : null,
-          end: isPartial ? l.partialEnd : null
+          end: isPartial ? l.partialEnd : null,
+          // Only meaningful for a partial day — a full day's hours depend on
+          // the person's contracted hours for that specific day, which this
+          // forecast isn't trying to compute; "full day" says enough there.
+          hrs: isPartial ? ROUND30(Math.max(0, MD(l.partialStart, l.partialEnd) / 60)) : null
         };
       });
 
@@ -6814,7 +6818,7 @@ function alForecastImpactLine_(day){
 function buildALForecastEmailHTML_(days, weekStartDs, weekEndDs){
   const dayBlocks = days.map(day => {
     const leaveRows = day.leaveToday.length ? day.leaveToday.map(l => `
-      <li>${escHTML(l.name)}${l.role ? ` (${escHTML(l.role)})` : ''} — ${escHTML(l.leaveType || 'Annual Leave')}${l.isPartial ? `, partial day ${escHTML(l.start)}–${escHTML(l.end)}` : ' (full day)'}</li>
+      <li>${escHTML(l.name)}${l.role ? ` (${escHTML(l.role)})` : ''} — ${escHTML(l.leaveType || 'Annual Leave')}${l.isPartial ? `, <strong>partial day</strong> ${escHTML(l.start)}–${escHTML(l.end)} (${(l.hrs||0).toFixed(1)}h)` : ' (full day)'}</li>
     `).join('') : '<li style="color:#777">No leave scheduled</li>';
 
     const otRows = day.otToday.length ? day.otToday.map(o => `
@@ -6849,20 +6853,31 @@ function alForecastMultiDaySummaryHTML_(days){
   const byEmp = {};
   days.forEach(day => {
     day.leaveToday.forEach(l => {
-      if(!byEmp[l.empId]) byEmp[l.empId] = { name: l.name, role: l.role, leaveType: l.leaveType, dates: [] };
-      byEmp[l.empId].dates.push(day.ds);
+      if(!byEmp[l.empId]) byEmp[l.empId] = { name: l.name, role: l.role, entries: [] };
+      byEmp[l.empId].entries.push({ ds: day.ds, leaveType: l.leaveType, isPartial: l.isPartial, start: l.start, end: l.end, hrs: l.hrs });
     });
   });
 
-  const multiDay = Object.values(byEmp).filter(e => e.dates.length > 1);
+  const multiDay = Object.values(byEmp).filter(e => e.entries.length > 1);
   if(!multiDay.length) return '';
 
+  // List every date individually rather than just a date range + day count —
+  // a range like "Mon – Tue (2 days)" reads as 2 FULL days even when one or
+  // both are actually partial, which is exactly the ambiguity being fixed.
   const rows = multiDay
     .sort((a,b) => a.name.localeCompare(b.name))
     .map(e => {
-      const sorted = e.dates.slice().sort();
-      const first = FDS(sorted[0]), last = FDS(sorted[sorted.length-1]);
-      return `<li>${escHTML(e.name)}${e.role?` (${escHTML(e.role)})`:''} — ${escHTML(e.leaveType)}, ${escHTML(first)} – ${escHTML(last)} (${sorted.length} day${sorted.length>1?'s':''})</li>`;
+      const sorted = e.entries.slice().sort((a,b) => a.ds.localeCompare(b.ds));
+      const types = [...new Set(sorted.map(x => x.leaveType))];
+      const dateList = sorted.map(x =>
+        `${FDS(x.ds)}${x.isPartial ? ` (partial, ${escHTML(x.start)}–${escHTML(x.end)}, ${(x.hrs||0).toFixed(1)}h)` : ' (full day)'}`
+      ).join(', ');
+      const fullDayCount = sorted.filter(x => !x.isPartial).length;
+      const partialCount = sorted.length - fullDayCount;
+      const countLabel = partialCount
+        ? `${fullDayCount} full day${fullDayCount!==1?'s':''}${fullDayCount&&partialCount?' + ':''}${partialCount?partialCount+' partial day'+(partialCount!==1?'s':''):''}`
+        : `${fullDayCount} day${fullDayCount!==1?'s':''}`;
+      return `<li>${escHTML(e.name)}${e.role?` (${escHTML(e.role)})`:''} — ${escHTML(types.join('/'))}: ${dateList} — <strong>${countLabel}</strong></li>`;
     }).join('');
 
   return `

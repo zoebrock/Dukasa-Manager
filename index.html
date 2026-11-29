@@ -12583,11 +12583,11 @@ wkE.setDate(wkE.getDate() + 13);
   // numbers were at export time.
   const formulaCells = [];
 
-  aoa.push([fileLabel, '', '', '', '', '', '', '', '']);
+  aoa.push([fileLabel, '', '', '', '', '', '', '', '', '']);
   rowMeta.push('title');
   discrepancyRowFlags.push(false);
 
-  aoa.push(['', '', '', '', '', '', '', '', '']);
+  aoa.push(['', '', '', '', '', '', '', '', '', '']);
   rowMeta.push('blank');
   discrepancyRowFlags.push(false);
 
@@ -12600,16 +12600,21 @@ wkE.setDate(wkE.getDate() + 13);
 
     const empName = `${emp.first || ''} ${emp.last || ''}`.trim();
 
-    aoa.push([empName, emp.role || '', '', '', '', '', '', '', '']);
+    aoa.push([empName, emp.role || '', '', '', '', '', '', '', '', '']);
     rowMeta.push('employee');
     discrepancyRowFlags.push(false);
 
-    aoa.push(['Date','Day','Type','Start','End','Rostered Hrs','Hours','Notes','Review']);
+    aoa.push(['Date','Day','Type','Start','End','Rostered Hrs','Hours','Reason','Notes','Review']);
     rowMeta.push('header');
     discrepancyRowFlags.push(false);
 
     const dataStartRow0 = aoa.length; // 0-indexed row of this block's first data row
     empRows.forEach(r => {
+      // The reason a staff member gave for clocking in/out late (or any
+      // note left on the OT request) as its own column — previously only
+      // visible in the Manager Portal's own timesheet table, not the
+      // exported spreadsheet, so adjusting a time here had no context.
+      const reason = [r.ciReason, r.coReason].filter(Boolean).join(' / ');
       aoa.push([
         r.date,
         r.day,
@@ -12618,6 +12623,7 @@ wkE.setDate(wkE.getDate() + 13);
         r.end,
         r.rosteredHrs !== undefined ? Number(r.rosteredHrs) : '',
         Number(r.hrs || 0),
+        reason,
         r.notes || '',
         r.hasHoursDiscrepancy ? `⚠ ${r.discrepancyReason}` : ''
       ]);
@@ -12643,6 +12649,7 @@ wkE.setDate(wkE.getDate() + 13);
       `OT ${ot.toFixed(2)}h`,
       `Leave ${leave.toFixed(2)}h`,
       ROUND30(total),
+      '',
       '',
       discrepancyCount ? `⚠ ${discrepancyCount} day${discrepancyCount>1?'s':''} to review` : ''
     ]);
@@ -12671,7 +12678,7 @@ wkE.setDate(wkE.getDate() + 13);
       { row0: totalRow0, col0: 6, f: `SUM(${hrsRange})`, cached: ROUND30(total), numeric: true }
     );
 
-    aoa.push(['', '', '', '', '', '', '', '', '']);
+    aoa.push(['', '', '', '', '', '', '', '', '', '']);
     rowMeta.push('blank');
     discrepancyRowFlags.push(false);
   });
@@ -12682,13 +12689,13 @@ wkE.setDate(wkE.getDate() + 13);
   // live formula rather than one merged, static text cell — so no merge
   // across those columns on a 'total' row anymore.
   wsSheet['!merges'] = [
-    { s:{r:0,c:0}, e:{r:0,c:8} }
+    { s:{r:0,c:0}, e:{r:0,c:9} }
   ];
 
   // Merge employee name rows only — total rows no longer merge C:E.
   rowMeta.forEach((m, idx) => {
     if(m === 'employee'){
-      wsSheet['!merges'].push({ s:{r:idx,c:0}, e:{r:idx,c:8} });
+      wsSheet['!merges'].push({ s:{r:idx,c:0}, e:{r:idx,c:9} });
     }
     if(m === 'total'){
       wsSheet['!merges'].push({ s:{r:idx,c:0}, e:{r:idx,c:1} });
@@ -12713,6 +12720,7 @@ wkE.setDate(wkE.getDate() + 13);
     { wch: 9 },
     { wch: 12 },
     { wch: 9 },
+    { wch: 26 },
     { wch: 30 },
     { wch: 36 }
   ];
@@ -12828,7 +12836,7 @@ wkE.setDate(wkE.getDate() + 13);
       // the export the way it did before — this overrides any type-based fill above.
       if(discrepancyRowFlags[R]){
         wsSheet[addr].s.fill = { fgColor:{ rgb:'FDE0C8' } };
-        if(C === 8){
+        if(C === 9){
           wsSheet[addr].s.font = { name:'Arial', sz:10, bold:true, color:{ rgb:'A32D2D' } };
         }
       }

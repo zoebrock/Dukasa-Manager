@@ -10842,12 +10842,19 @@ if (s.entryType === 'leave' || s.entry_type === 'leave') {
     // overwritten with a full day of contracted leave hours.
     const isLeave=lr.find(l=>l.empId===s.empId&&l.from<=ds&&l.to>=ds&&(l.requestKind||l.request_kind)!=='partial_day');
     const approvedOT=otReqs.find(o=>o.empId===s.empId&&o.date===ds);
-    let actualHrs=null,otHrs=0,status=isSick?'Sick':isLeave?isLeave.type:'Rostered';
+    // A sick day with BOTH a clock-in and clock-out recorded means the person
+    // actually worked part of the day before/after being marked sick — treat
+    // it as a worked shift for hours purposes (so the time actually worked
+    // counts as Ordinary, not swallowed whole into Sick pay) rather than the
+    // whole-day Sick override below. The un-worked remainder of the rostered
+    // day is still added back as its own Sick line further down.
+    const isPartialSick = !!(isSick && ci && co);
+    let actualHrs=null,otHrs=0,status=(isSick&&!isPartialSick)?'Sick':isLeave?isLeave.type:'Rostered';
     let bActMin=null,flags=[];
     let autoRoundedIn=null,autoRoundedOut=null,ordinaryCapOut=null;
-    let rowCls='';if(isSick)rowCls='tr-sick';else if(isLeave)rowCls='tr-leave';
+    let rowCls='';if(isSick&&!isPartialSick)rowCls='tr-sick';else if(isLeave)rowCls='tr-leave';
 
-    if(isSick){
+    if(isSick&&!isPartialSick){
       status='Sick';actualHrs=sHrs;autoRoundedIn=s.start;autoRoundedOut=s.end;
       flags.push({type:'sick',msg:'Sick leave — rostered hours applied'});
     } else if(isLeave){
@@ -10895,6 +10902,10 @@ if (s.entryType === 'leave' || s.entry_type === 'leave') {
         flags.push({type:'break-over',msg:`Over break limit — used ${breakInfo.totalMin}m of ${allottedBreak}m allotted${breakInfo.sessions.length>1?` across ${breakInfo.sessions.length} breaks`:''}`});
       }
       status='Completed';
+    }
+
+    if(isPartialSick){
+      flags.push({type:'sick',msg:`Partial sick day — ${(actualHrs||0).toFixed(1)}h worked counted as Ordinary`});
     }
 
     // OT — paid OT hours come ONLY from a staff-approved OT request (approvedOT,
@@ -11008,7 +11019,11 @@ rows.push({
   rowCls: hasHoursDiscrepancy ? (rowCls ? rowCls + ' tr-discrepancy' : 'tr-discrepancy') : rowCls,
   ci, co, breakInfo, bActMin,
   flags,
-  isSick,
+  // A partial-sick day's worked portion is a real worked shift (Ordinary),
+  // not Sick — isSick here would otherwise mislabel it downstream (export
+  // type, discrepancy exclusion, etc). The un-worked remainder gets its own
+  // row below, tagged isSick:true, same as a co-located partial leave row.
+  isSick: isPartialSick ? false : isSick,
   isLeave,
   approvedOT,
   custom,
@@ -11019,6 +11034,32 @@ rows.push({
   hasHoursDiscrepancy,
   discrepancyReason
 });
+
+// Partial sick day — add the un-worked remainder of the rostered day back
+// as its own Sick line, mirroring how a co-located partial leave segment
+// already gets its own dedicated row alongside the worked remainder above.
+if(isPartialSick){
+  const sickRemainderHrs = ROUND30(Math.max(0, sHrs - (effectiveHrs || 0)));
+  if(sickRemainderHrs > 0){
+    rows.push({
+      s: {...s, id:'sk-partial-'+s.empId+'-'+ds, role:s.role||emp.role||'', breakMin:0},
+      emp, sHrs: sickRemainderHrs, actualHrs: sickRemainderHrs, otHrs:0,
+      status:'Sick', rowCls:'tr-sick',
+      ci:null, co:null, breakInfo:null, bActMin:0,
+      flags:[{type:'sick',msg:`Partial sick day — ${sickRemainderHrs.toFixed(1)}h Sick (remainder of rostered day)`}],
+      isSick:true, isLeave:null, approvedOT:null,
+      // Deliberately NOT getOrCreateCustom() here — that's keyed on empId+date
+      // only, same record the main worked-portion row above already uses, so
+      // calling it again here would overwrite that row's customHrs/autoHrs
+      // with this remainder's value instead (reference, not a copy). This
+      // synthetic remainder is read-only — same approach as a full-day
+      // Sick/Leave row, which also isn't independently hours-editable.
+      custom: { customStart:null, customEnd:null, customHrs:sickRemainderHrs, autoHrs:sickRemainderHrs, autoRounded:false, manualEntry:false, approved:false },
+      approvedHrs:null, autoRoundedIn:null, autoRoundedOut:null, contractedHrs,
+      hasHoursDiscrepancy:false, discrepancyReason:''
+    });
+  }
+}
 });
 
 // Step 2 — add rows for staff on LEAVE with no shift today

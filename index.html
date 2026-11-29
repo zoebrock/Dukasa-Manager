@@ -1641,6 +1641,21 @@ function isPublishedShift(shift){
       <div class="fr"><label>Override weekly total (optional)</label>
         <input type="number" id="sf-contracted-hrs" step="0.5" min="0" max="168" placeholder="Auto-calculated from above" style="width:120px">
       </div>
+
+      <div style="font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--t3);margin-bottom:8px;margin-top:16px">Alternating week-off pattern</div>
+      <div class="alert ai" style="margin-bottom:10px;font-size:12px">For staff who work a day one week but not the next (e.g. works Fri this week, off Fri next week). The day above still shows them as "contracted" every week — this skips them on the off week specifically when generating a roster from a template.</div>
+      <div class="nr" style="margin-bottom:10px">
+        <span style="font-size:12px">Enabled</span>
+        <button class="toggle" id="tog-altweek" onclick="this.classList.toggle('on');renderAltWeekDayChecks()"></button>
+      </div>
+      <div id="altweek-fields" style="display:none">
+        <div class="fr"><label>Day(s) affected</label>
+          <div id="altweek-days" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px"></div>
+        </div>
+        <div class="fr"><label>A Monday they're OFF on that day <span style="font-weight:400;color:var(--t3)">(the pattern repeats every 2 weeks from here)</span></label>
+          <input type="date" id="altweek-anchor">
+        </div>
+      </div>
     </div>
     <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:14px">
       <button class="btn" onclick="CM('m-staff')">Cancel</button>
@@ -2446,6 +2461,7 @@ function mapFromSupabase(key, rows) {
       ...r,
       availNotes: r.avail_notes,
       breakSchedule: r.break_schedule || null,
+      altWeekOff: r.alt_week_off || null,
       contractStart: r.contract_start,
       contractEnd: r.contract_end,
       contractBreak: r.contract_break,
@@ -2689,9 +2705,11 @@ function mapToSupabase(key, arrOrObj) {
       x.auto_shift = x.autoShift;
       x.secondary_role = x.secondaryRole || null;
       x.exclude_from_timesheets = !!x.excludeFromTimesheets;
+      x.alt_week_off = x.altWeekOff || null;
 
       delete x.availNotes;
       delete x.breakSchedule;
+      delete x.altWeekOff;
       delete x.contractStart;
       delete x.contractEnd;
       delete x.contractBreak;
@@ -5821,13 +5839,23 @@ async function applyTemplateFromPage(){
   shifts = shifts.filter(s => !isRegularDraftInWeek(s));
 
   const createdAt = Date.now();
+  // Skip a row entirely for a staff member whose alternating week-off
+  // pattern makes them unavailable on that specific date (e.g. works Fri one
+  // week, off Fri the next) — otherwise a template always schedules them on
+  // their "normally contracted" day regardless of which week it actually is.
+  let skippedAltWeek = [];
   const newShifts = (t.shifts||[]).map((row, idx)=>{
     const d=new Date(wkStart);d.setDate(wkStart.getDate()+Number(row.dayOfWeek||0));
     const emp=allStaff.find(e=>String(e.id)===String(row.empId));
+    const dateStr=FD(d);
+    if(emp && isAltWeekOff(emp, dateStr)){
+      skippedAltWeek.push(`${emp.first} ${emp.last} (${DAYS[row.dayOfWeek]})`);
+      return null;
+    }
     return {
       id:'sh-tmpl-'+createdAt+'-'+idx+'-'+Math.random().toString(36).slice(2,8),
       empId:row.empId,
-      date:FD(d),
+      date:dateStr,
       start:row.start,
       end:row.end,
       breakMin:parseInt(row.breakMin)||30,
@@ -5839,9 +5867,9 @@ async function applyTemplateFromPage(){
       entryType:'shift',
       templateId:t.id
     };
-  }).filter(s=>s.empId&&s.date&&s.start&&s.end);
+  }).filter(s=>s&&s.empId&&s.date&&s.start&&s.end);
 
-  if(!newShifts.length){alert('This template has no valid shift rows to apply.');return;}
+  if(!newShifts.length && !skippedAltWeek.length){alert('This template has no valid shift rows to apply.');return;}
 
   shifts.push(...newShifts);
   await DB.set('shifts',shifts);
@@ -5850,7 +5878,7 @@ async function applyTemplateFromPage(){
   applyingTemplateId=null;
   renderRoster();
   renderDashboard();
-  alert(`Template "${t.name}" applied as ${newShifts.length} draft shift(s).${removedDrafts>0?' Replaced '+removedDrafts+' existing draft shift(s).':''}`);
+  alert(`Template "${t.name}" applied as ${newShifts.length} draft shift(s).${removedDrafts>0?' Replaced '+removedDrafts+' existing draft shift(s).':''}${skippedAltWeek.length?'\n\nSkipped (alternating week-off): '+skippedAltWeek.join(', '):''}`);
 }
 
 // OT TRACKER
@@ -8446,7 +8474,43 @@ function populateTeamOptions_(){
   const teams=[...new Set((DB.get('staff')||[]).map(s=>s.team).filter(Boolean))].sort();
   dl.innerHTML=teams.map(t=>`<option value="${escHTML(t)}"></option>`).join('');
 }
-function openAddStaffModal(){editingStaffId=null;document.getElementById('staff-modal-title').textContent='Add staff member';['sf-first','sf-last','sf-email','sf-phone','sf-pin','sf-avail-notes','sf-team'].forEach(id=>document.getElementById(id).value='');document.getElementById('sf-dob').value='';populateRoleSelects();populateTeamOptions_();const contractHrsEl=document.getElementById('sf-contracted-hrs');if(contractHrsEl)contractHrsEl.value='';document.getElementById('tog-auto-shift')?.classList.remove('on');document.getElementById('tog-exclude-ts')?.classList.remove('on');buildModalAvailGrid({});buildModalBreakSchedule({});buildContractDaysTable(null);renderStaffUnavailabilityList(null);staffTab('info',document.querySelector('#staff-modal-tabs .tab'));OM('m-staff');}
+function openAddStaffModal(){editingStaffId=null;document.getElementById('staff-modal-title').textContent='Add staff member';['sf-first','sf-last','sf-email','sf-phone','sf-pin','sf-avail-notes','sf-team'].forEach(id=>document.getElementById(id).value='');document.getElementById('sf-dob').value='';populateRoleSelects();populateTeamOptions_();const contractHrsEl=document.getElementById('sf-contracted-hrs');if(contractHrsEl)contractHrsEl.value='';document.getElementById('tog-auto-shift')?.classList.remove('on');document.getElementById('tog-exclude-ts')?.classList.remove('on');document.getElementById('tog-altweek')?.classList.remove('on');document.getElementById('altweek-fields').style.display='none';document.getElementById('altweek-anchor').value='';renderAltWeekDayChecks([]);buildModalAvailGrid({});buildModalBreakSchedule({});buildContractDaysTable(null);renderStaffUnavailabilityList(null);staffTab('info',document.querySelector('#staff-modal-tabs .tab'));OM('m-staff');}
+// Builds the Mon-Sun checkbox row for the alternating week-off pattern.
+// Pass an explicit `days` array to set initial state (editing/resetting);
+// called with no args (from the enable toggle) it preserves whatever's
+// already checked and just syncs the fields' visibility to the toggle.
+function renderAltWeekDayChecks(days){
+  const enabled = document.getElementById('tog-altweek')?.classList.contains('on');
+  const fieldsEl = document.getElementById('altweek-fields');
+  if(fieldsEl) fieldsEl.style.display = enabled ? 'block' : 'none';
+  const container = document.getElementById('altweek-days');
+  if(!container) return;
+  const selectedDays = days || DAYS.filter(d => document.getElementById('altweek-day-'+d)?.checked);
+  container.innerHTML = DAYS.map(d => `
+    <label style="display:flex;align-items:center;gap:4px;cursor:pointer">
+      <input type="checkbox" id="altweek-day-${d}" ${selectedDays.includes(d)?'checked':''}> ${d}
+    </label>
+  `).join('');
+}
+
+// True if this staff member's alternating week-off pattern makes them
+// unavailable on `dateStr` — a day that's otherwise marked contracted every
+// week, but is actually worked only every second week (e.g. Fri this week,
+// off Fri next week). The pattern repeats on a strict 2-week cycle from the
+// stored anchor Monday (a known Monday they were OFF on the affected day).
+function isAltWeekOff(emp, dateStr){
+  const cfg = emp?.altWeekOff;
+  if(!cfg || !cfg.enabled || !cfg.anchorMonday || !Array.isArray(cfg.days) || !cfg.days.length) return false;
+  const d = new Date(dateStr + 'T00:00:00');
+  const dow = DAYS[(d.getDay() + 6) % 7];
+  if(!cfg.days.includes(dow)) return false;
+  const monday = new Date(d);
+  monday.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const anchor = new Date(cfg.anchorMonday + 'T00:00:00');
+  const weeksBetween = Math.round((monday - anchor) / (7 * 86400000));
+  return ((weeksBetween % 2) + 2) % 2 === 0;
+}
+
 function editStaff(id){
   editingStaffId=id;const staff=DB.get('staff')||[];const emp=staff.find(s=>s.id===id);if(!emp)return;
   document.getElementById('staff-modal-title').textContent='Edit: '+emp.first+' '+emp.last;
@@ -8460,6 +8524,11 @@ function editStaff(id){
   const tog=document.getElementById('tog-auto-shift');if(tog) tog.classList.toggle('on',!!emp.autoShift);
   const togExTS=document.getElementById('tog-exclude-ts');if(togExTS) togExTS.classList.toggle('on',!!emp.excludeFromTimesheets);
   const contractHrsEl=document.getElementById('sf-contracted-hrs');if(contractHrsEl)contractHrsEl.value=emp.contractedHrsPerWeek||'';
+  const togAlt=document.getElementById('tog-altweek');
+  if(togAlt) togAlt.classList.toggle('on',!!emp.altWeekOff?.enabled);
+  document.getElementById('altweek-fields').style.display=emp.altWeekOff?.enabled?'block':'none';
+  renderAltWeekDayChecks(emp.altWeekOff?.days||[]);
+  document.getElementById('altweek-anchor').value=emp.altWeekOff?.anchorMonday||'';
   buildModalAvailGrid(emp.availability||{});
   buildModalBreakSchedule(emp.breakSchedule||{});
   buildContractDaysTable(emp);
@@ -8696,7 +8765,12 @@ function saveStaff(){
     contractStart:cStart,contractEnd:cEnd,contractBreak:cBreak,
     contractDays,contractPerDay,contractedHrsPerWeek,
     autoShift:document.getElementById('tog-auto-shift').classList.contains('on'),
-    excludeFromTimesheets:document.getElementById('tog-exclude-ts')?.classList.contains('on')||false
+    excludeFromTimesheets:document.getElementById('tog-exclude-ts')?.classList.contains('on')||false,
+    altWeekOff:{
+      enabled:document.getElementById('tog-altweek')?.classList.contains('on')||false,
+      days:DAYS.filter(d=>document.getElementById('altweek-day-'+d)?.checked),
+      anchorMonday:document.getElementById('altweek-anchor')?.value||null
+    }
   };
   if(editingStaffId){const idx=staff.findIndex(s=>s.id===editingStaffId);if(idx>=0){ne.color=staff[idx].color;staff[idx]=ne;}}else staff.push(ne);
   DB.set('staff',staff);CM('m-staff');renderStaff();editingStaffId=null;

@@ -1754,6 +1754,21 @@ function isPublishedShift(shift){
   </div>
 </div>
 
+<!-- Centralised Timesheets day review/edit popup — one place to see a
+     shift's rostered vs actual clock-in/out times (with any late/early
+     reason) and edit hours, OT and approval, so what's approved here is
+     exactly what exports. -->
+<div class="modal-overlay" id="m-ts-review">
+  <div class="modal" style="max-width:560px">
+    <div class="mh"><h2 id="ts-review-title">Review day</h2><button class="xbtn" onclick="CM('m-ts-review')">×</button></div>
+    <div id="ts-review-body"></div>
+    <div style="display:flex;gap:6px;justify-content:space-between;margin-top:14px">
+      <button class="btn btn-danger btn-sm" id="ts-review-delete-btn" onclick="deleteTSReviewDay()">🗑 Delete day</button>
+      <button class="btn" onclick="CM('m-ts-review')">Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="m-al-forecast">
   <div class="modal" style="max-width:680px">
     <div class="mh"><h2>Weekly Leave Forecast</h2><button class="xbtn" onclick="CM('m-al-forecast')">×</button></div>
@@ -11276,13 +11291,14 @@ const TS_BYEMP_COLS = [
   { w: 92,  align: 'left'   }, // Date
   { w: 92,  align: 'left'   }, // Day
   { w: 150, align: 'left'   }, // Type
-  { w: 74,  align: 'center' }, // Start
-  { w: 74,  align: 'center' }, // End
+  { w: 84,  align: 'center' }, // Clock in
+  { w: 84,  align: 'center' }, // Clock out
+  { w: 150, align: 'left'   }, // Late/early reason
   { w: 92,  align: 'center' }, // Rostered Hrs
   { w: 92,  align: 'center' }, // Hours
   { w: 80,  align: 'center' }, // OT
-  { w: 220, align: 'left'   }, // Notes
-  { w: 64,  align: 'center' }  // Actions
+  { w: 170, align: 'left'   }, // Notes
+  { w: 96,  align: 'center' }  // Actions
 ];
 const TS_BYEMP_CELL_PAD = '7px 10px';
 
@@ -11305,12 +11321,19 @@ function tsByEmpSectionHTML(emp, empRows){
     const otCell = r.summaryType === 'OT'
       ? `<input type="number" step="0.25" min="0" class="custom-hrs-input" style="width:100%;box-sizing:border-box;text-align:center;color:var(--rd)" value="${Number(r.hrs||0).toFixed(2)}" onchange="updateOTOverride('${empId}','${r.date}',this.value)" title="Override OT hours directly for this day">`
       : '<span style="color:var(--t3)">—</span>';
-    const startCell = r.editable
-      ? `<input type="time" class="custom-time-input" style="width:100%;box-sizing:border-box" value="${r.start||''}" onchange="updateTSByEmpTime('${empId}','${r.date}','customStart',this.value,'${r.shiftId||''}')" title="Custom start time">`
-      : (r.start || '—');
-    const endCell = r.editable
-      ? `<input type="time" class="custom-time-input" style="width:100%;box-sizing:border-box" value="${r.end||''}" onchange="updateTSByEmpTime('${empId}','${r.date}','customEnd',this.value,'${r.shiftId||''}')" title="Custom end time">`
-      : (r.end || '—');
+
+    // Actual clock-in/out — only meaningful for a real shift row. Shows the
+    // raw punch time (not the rostered/custom time), with a small flag when
+    // it was entered manually rather than tapped on the clock.
+    const ciCell = r.editable
+      ? (r.ciTime ? `${escHTML(r.ciTime)}${r.ciManual?' <span title="Manually entered" style="font-size:9px;color:var(--t3)">(manual)</span>':''}` : '<span style="color:var(--t3)">—</span>')
+      : '<span style="color:var(--t3)">—</span>';
+    const coCell = r.editable
+      ? (r.coTime ? `${escHTML(r.coTime)}${r.coManual?' <span title="Manually entered" style="font-size:9px;color:var(--t3)">(manual)</span>':''}` : '<span style="color:var(--t3)">—</span>')
+      : '<span style="color:var(--t3)">—</span>';
+    const reasonCell = (r.ciReason || r.coReason)
+      ? escHTML([r.ciReason, r.coReason].filter(Boolean).join(' / '))
+      : '<span style="color:var(--t3)">—</span>';
 
     // Which delete action (if any) actually removes this row depends on
     // what's really backing it — a real roster shift, an OT request, an
@@ -11318,7 +11341,7 @@ function tsByEmpSectionHTML(emp, empRows){
     // with no shift, or an auto-applied public holiday).
     let actionCell;
     if(r.rowKind === 'shift'){
-      actionCell = `<button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTimesheetDay('${empId}','${r.date}','${escHTML(empName)}')" title="Delete this entire day for this employee">🗑</button>`;
+      actionCell = `<button class="btn btn-sm" style="font-size:9px;padding:2px 6px" onclick="openTSReviewModal('${empId}','${r.date}')" title="Review and edit this day in full">🔍</button> <button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTimesheetDay('${empId}','${r.date}','${escHTML(empName)}')" title="Delete this entire day for this employee">🗑</button>`;
     } else if(r.rowKind === 'ot'){
       actionCell = r.otRequestId
         ? `<button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTSByEmpOT('${r.otRequestId}','${empId}')" title="Cancel this OT request">🗑</button>`
@@ -11339,13 +11362,14 @@ function tsByEmpSectionHTML(emp, empRows){
       <td style="padding:${TS_BYEMP_CELL_PAD}">${r.date}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD}">${r.day}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD}">${r.type}</td>
-      <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${startCell}</td>
-      <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${endCell}</td>
+      <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${ciCell}</td>
+      <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${coCell}</td>
+      <td style="padding:${TS_BYEMP_CELL_PAD};font-size:11px;color:var(--t2)">${reasonCell}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${r.rosteredHrs!==undefined?Number(r.rosteredHrs).toFixed(2):'—'}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${hoursCell}${discBadge}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${otCell}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD};font-size:11px;color:var(--t2)">${escHTML(r.notes||'')}</td>
-      <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center">${actionCell}</td>
+      <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center;white-space:nowrap">${actionCell}</td>
     </tr>`;
   }).join('');
 
@@ -11361,15 +11385,16 @@ function tsByEmpSectionHTML(emp, empRows){
       <div style="padding:10px 14px;font-weight:700;font-size:14px;background:var(--s2);border-bottom:1px solid var(--border)">${emp.first} ${emp.last}</div>
       ${rows.length ? `
       <div style="overflow-x:auto">
-      <table class="ts-byemp-table" style="width:100%;min-width:980px;border-collapse:collapse;font-size:12px;table-layout:fixed">
+      <table class="ts-byemp-table" style="width:100%;min-width:1140px;border-collapse:collapse;font-size:12px;table-layout:fixed">
         ${tsByEmpColgroupHTML()}
         <thead>
           <tr style="background:var(--s1);text-align:left">
             <th style="padding:${TS_BYEMP_CELL_PAD}">Date</th>
             <th style="padding:${TS_BYEMP_CELL_PAD}">Day</th>
             <th style="padding:${TS_BYEMP_CELL_PAD}">Type</th>
-            <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">Start</th>
-            <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">End</th>
+            <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">Clock in</th>
+            <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">Clock out</th>
+            <th style="padding:${TS_BYEMP_CELL_PAD}">Late/early reason</th>
             <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">Rostered Hrs</th>
             <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">Hours</th>
             <th style="padding:${TS_BYEMP_CELL_PAD};text-align:center">OT</th>
@@ -11382,7 +11407,7 @@ function tsByEmpSectionHTML(emp, empRows){
           <tr style="background:var(--s2);font-weight:700">
             <td style="padding:${TS_BYEMP_CELL_PAD}">TOTAL</td>
             <td style="padding:${TS_BYEMP_CELL_PAD}"></td>
-            <td style="padding:${TS_BYEMP_CELL_PAD};font-weight:600;font-size:11px" colspan="3">Ordinary ${ordinary.toFixed(2)}h | Weekend ${weekend.toFixed(2)}h | OT ${ot.toFixed(2)}h | Leave ${leave.toFixed(2)}h</td>
+            <td style="padding:${TS_BYEMP_CELL_PAD};font-weight:600;font-size:11px" colspan="4">Ordinary ${ordinary.toFixed(2)}h | Weekend ${weekend.toFixed(2)}h | OT ${ot.toFixed(2)}h | Leave ${leave.toFixed(2)}h</td>
             <td style="padding:${TS_BYEMP_CELL_PAD}"></td>
             <td style="padding:${TS_BYEMP_CELL_PAD};text-align:center" id="ts-byemp-total-${empId}">${total.toFixed(2)}</td>
             <td style="padding:${TS_BYEMP_CELL_PAD}"></td>
@@ -11435,6 +11460,132 @@ async function updateTSByEmpHours(empId, date, val){
 async function updateTSByEmpTime(empId, date, field, val, shiftId){
   await updateCustomTime(empId, date, field, val, shiftId);
   renderTSByEmpSection(empId);
+}
+
+// ── CENTRALISED TIMESHEETS DAY REVIEW/EDIT POPUP ───────────────────────
+// One place to see a day's rostered vs actual clock-in/out times (with any
+// late/early reason), the computed hours breakdown, and edit/approve it —
+// opened from the "🔍" action on a By Employee table row. Reads straight
+// from buildTSRows() so it shows exactly what the export will use.
+let tsReviewEmpId = null, tsReviewDate = null;
+
+function openTSReviewModal(empId, date){
+  tsReviewEmpId = empId;
+  tsReviewDate = date;
+  renderTSReviewModalBody();
+  OM('m-ts-review');
+}
+
+function tsReviewRefreshUnderlyingView(){
+  if(tsViewMode === 'employee') renderTSByEmpSection(tsReviewEmpId);
+  else renderTS();
+}
+
+function renderTSReviewModalBody(){
+  const empId = tsReviewEmpId, date = tsReviewDate;
+  const body = document.getElementById('ts-review-body');
+  const titleEl = document.getElementById('ts-review-title');
+  const delBtn = document.getElementById('ts-review-delete-btn');
+  if(!body || !empId || !date) return;
+
+  const emp = (DB.get('staff') || []).find(e => String(e.id) === String(empId));
+  const rows = buildTSRows(date);
+  const r = rows.find(x => String(x.emp?.id || x.s?.empId) === String(empId));
+
+  if(titleEl) titleEl.textContent = `${emp ? emp.first + ' ' + emp.last : '?'} — ${FDL(date)}`;
+
+  if(!r){
+    body.innerHTML = '<div style="padding:16px;color:var(--t2);font-size:12px">No shift record for this day.</div>';
+    if(delBtn) delBtn.style.display = 'none';
+    return;
+  }
+  if(delBtn) delBtn.style.display = String(r.s.id).startsWith('ph-') || String(r.s.id).startsWith('sk-') ? 'none' : 'inline-flex';
+
+  const brkDisplay = r.bActMin !== null ? r.bActMin + 'm' : (r.s.breakMin ? r.s.breakMin + 'm' : '—');
+  const flagsHTML = (r.flags || []).map(f => `<span class="early-badge" style="margin-right:4px">${escHTML(f.msg)}</span>`).join('');
+
+  const clockCellHTML = (ev, type, defaultTime) => ev
+    ? `<span style="font-weight:700;color:${type==='clock-in'?'var(--teal)':'var(--purple)'}">${ev.time}</span>${ev.manual?' <span style="font-size:9px;background:var(--al);color:var(--ad);border-radius:3px;padding:1px 4px;margin-left:3px">manual</span>':''}`
+    : `<button class="btn btn-sm" style="font-size:10px;padding:2px 7px" onclick="openManualClock('${empId}','${date}','${type}','${defaultTime}');CM('m-ts-review')">+ Add</button>`;
+
+  body.innerHTML = `
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:14px;font-size:12px;margin-bottom:14px">
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Rostered</div>
+        <div style="font-weight:600">${r.s.start}–${r.s.end} <span style="color:var(--t3);font-weight:400">(${r.sHrs.toFixed(2)}h)</span></div>
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Status</div>
+        <div>${escHTML(r.status)}</div>
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Clock in</div>
+        <div>${clockCellHTML(r.ci, 'clock-in', r.s.start)}</div>
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Clock out</div>
+        <div>${clockCellHTML(r.co, 'clock-out', r.s.end)}</div>
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Break</div>
+        <div>${brkDisplay}</div>
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Late/early reason</div>
+        <div style="color:var(--t2)">${escHTML(r.ci?.reason || r.co?.reason || '—')}</div>
+      </div>
+    </div>
+    ${flagsHTML ? `<div style="margin-bottom:12px;white-space:normal">${flagsHTML}</div>` : ''}
+    ${r.hasHoursDiscrepancy ? `<div style="margin-bottom:12px"><span class="review-badge">⚠ ${escHTML(r.discrepancyReason)}</span></div>` : ''}
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;border-top:1px dashed var(--border2);padding-top:12px">
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Custom start</div>
+        <input type="time" class="custom-time-input" style="width:100%;box-sizing:border-box" value="${r.custom.customStart || ''}" onchange="updateTSReviewTime('customStart',this.value,'${r.s.id}')">
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Custom end</div>
+        <input type="time" class="custom-time-input" style="width:100%;box-sizing:border-box" value="${r.custom.customEnd || ''}" onchange="updateTSReviewTime('customEnd',this.value,'${r.s.id}')">
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">Hours</div>
+        <input type="number" step="0.25" min="0" class="custom-hrs-input" style="width:100%;box-sizing:border-box;font-weight:700" value="${r.custom.customHrs.toFixed(2)}" onchange="updateTSReviewHours(this.value)">
+      </div>
+      <div>
+        <div style="font-size:9.5px;color:var(--t3);text-transform:uppercase;letter-spacing:.04em;margin-bottom:3px">OT (manual)</div>
+        <input type="number" step="0.25" min="0" class="custom-hrs-input" style="width:100%;box-sizing:border-box;color:var(--rd)" value="${(r.custom.otOverride!==null&&r.custom.otOverride!==undefined)?Number(r.custom.otOverride).toFixed(2):r.otHrs.toFixed(2)}" onchange="updateTSReviewOT(this.value)">
+      </div>
+    </div>
+    <div class="nr" style="margin-top:12px">
+      <span style="font-size:12px">Approved</span>
+      <div class="approved-check ${r.custom.approved ? 'checked' : ''}" onclick="toggleTSReviewApproved(this)">${r.custom.approved ? '✓' : ''}</div>
+    </div>
+  `;
+}
+
+async function updateTSReviewTime(field, val, shiftId){
+  await updateCustomTime(tsReviewEmpId, tsReviewDate, field, val, shiftId);
+  renderTSReviewModalBody();
+  tsReviewRefreshUnderlyingView();
+}
+async function updateTSReviewHours(val){
+  await updateCustomHrs(tsReviewEmpId, tsReviewDate, val);
+  renderTSReviewModalBody();
+  tsReviewRefreshUnderlyingView();
+}
+async function updateTSReviewOT(val){
+  await updateOTOverride(tsReviewEmpId, tsReviewDate, val);
+  renderTSReviewModalBody();
+}
+async function toggleTSReviewApproved(btn){
+  await toggleApproved(tsReviewEmpId, tsReviewDate, btn);
+  renderTSReviewModalBody();
+  tsReviewRefreshUnderlyingView();
+}
+async function deleteTSReviewDay(){
+  const emp = (DB.get('staff') || []).find(e => String(e.id) === String(tsReviewEmpId));
+  const empName = emp ? `${emp.first} ${emp.last}` : 'this employee';
+  await deleteTimesheetDay(tsReviewEmpId, tsReviewDate, empName);
+  CM('m-ts-review');
 }
 
 // Big, unambiguous "which date am I looking at" label above the card list —
@@ -11945,7 +12096,18 @@ function buildTSEmployeeRows(ws, we){
         customStart: r.custom?.customStart || '',
         customEnd: r.custom?.customEnd || '',
         hasHoursDiscrepancy: !!r.hasHoursDiscrepancy,
-        discrepancyReason: r.discrepancyReason || ''
+        discrepancyReason: r.discrepancyReason || '',
+        // Actual clock-in/out, for showing the real punch times (and any
+        // reason given for lateness) directly in the table, not just the
+        // rostered/custom times above.
+        ciTime: r.ci?.time || null,
+        ciManual: !!r.ci?.manual,
+        ciReason: r.ci?.reason || '',
+        coTime: r.co?.time || null,
+        coManual: !!r.co?.manual,
+        coReason: r.co?.reason || '',
+        otHrsActual: r.otHrs || 0,
+        approved: !!r.custom?.approved
       });
     });
   });

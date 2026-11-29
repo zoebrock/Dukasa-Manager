@@ -10537,6 +10537,95 @@ async function deleteTSByEmpLeave(leaveRequestId, empId){
   }
 }
 
+// A day's contracted start/end — used as the starting point for a shift
+// created from "Mark as Ordinary instead", so the manager has sensible
+// times to adjust rather than starting from nothing.
+function contractTimesForDay(emp, dateStr){
+  const d = new Date(dateStr + 'T00:00:00');
+  const dayKey = DAYS[(d.getDay() + 6) % 7];
+  const pd = emp?.contractPerDay?.[dayKey];
+  if(pd && pd.on) return { start: pd.start || '09:00', end: pd.end || '17:00', breakMin: pd.break || 30 };
+  return { start: emp?.contractStart || '09:00', end: emp?.contractEnd || '17:00', breakMin: emp?.contractBreak || 30 };
+}
+
+// "The day recorded as leave/sick was actually worked" — cancels the leave
+// request or sick-day record (whichever applies) and creates a real,
+// published shift in its place using the person's contracted times for that
+// day, so the manager can then adjust clock times/hours via the normal
+// review popup instead of the day just vanishing once the leave is cancelled.
+async function convertTSLeaveToOrdinary(empId, date, leaveRequestId){
+  if(!confirm('Mark this day as Ordinary instead of leave? This cancels the leave request and adds a normal shift for the day using contracted hours, which you can then adjust.')) return;
+  try{
+    _setSyncIndicator('saving');
+    if(leaveRequestId){
+      await deleteLeaveRequestById(leaveRequestId);
+      CACHE['rx3_leaveRequests'] = (DB.get('leaveRequests') || []).filter(l => String(l.id) !== String(leaveRequestId));
+      bumpDataVersion('leaveRequests');
+    }
+    await createOrdinaryShiftForDay(empId, date);
+    _setSyncIndicator('saved');
+    toast('Day marked as Ordinary — adjust times via Review if needed','success');
+    if(tsViewMode==='employee') renderTSByEmpSection(empId);
+    else renderTS();
+  }catch(err){
+    console.error('[CONVERT TS LEAVE] error:',err);
+    alert('Could not convert this day: '+err.message);
+    _setSyncIndicator('error');
+  }
+}
+
+async function convertTSSickToOrdinary(empId, date){
+  if(!confirm('Mark this day as Ordinary instead of sick? This removes the sick-day record and adds a normal shift for the day using contracted hours, which you can then adjust.')) return;
+  try{
+    _setSyncIndicator('saving');
+    const sd = (DB.get('sickDays') || []).filter(sk => !(String(sk.empId) === String(empId) && String(sk.date) === String(date)));
+    await DB.set('sickDays', sd);
+    await createOrdinaryShiftForDay(empId, date);
+    _setSyncIndicator('saved');
+    toast('Day marked as Ordinary — adjust times via Review if needed','success');
+    if(tsViewMode==='employee') renderTSByEmpSection(empId);
+    else renderTS();
+  }catch(err){
+    console.error('[CONVERT TS SICK] error:',err);
+    alert('Could not convert this day: '+err.message);
+    _setSyncIndicator('error');
+  }
+}
+
+// A public holiday row has no record to cancel at all — it's auto-applied
+// purely because no shift exists for that employee/day. Just adding a real
+// shift is enough; buildTSRows already skips the public-holiday auto-fill
+// for anyone who already has a row that day.
+async function convertTSPublicHolidayToOrdinary(empId, date){
+  if(!confirm('Mark this day as Ordinary instead of the public holiday? This adds a normal shift for the day using contracted hours, which you can then adjust.')) return;
+  try{
+    _setSyncIndicator('saving');
+    await createOrdinaryShiftForDay(empId, date);
+    _setSyncIndicator('saved');
+    toast('Day marked as Ordinary — adjust times via Review if needed','success');
+    if(tsViewMode==='employee') renderTSByEmpSection(empId);
+    else renderTS();
+  }catch(err){
+    console.error('[CONVERT TS PH] error:',err);
+    alert('Could not convert this day: '+err.message);
+    _setSyncIndicator('error');
+  }
+}
+
+async function createOrdinaryShiftForDay(empId, date){
+  const emp = (DB.get('staff') || []).find(e => String(e.id) === String(empId));
+  const times = contractTimesForDay(emp, date);
+  const shifts = DB.get('shifts') || [];
+  const newShift = {
+    id: 'sh-ord-' + Date.now() + '-' + Math.random().toString(36).slice(2,8),
+    empId, date,
+    start: times.start, end: times.end, breakMin: times.breakMin,
+    role: emp?.role || '', notes: '', published: true, status: 'published', entryType: 'shift'
+  };
+  shifts.push(newShift);
+  await DB.set('shifts', shifts);
+}
+
 async function updateCustomHrs(empId,date,val){
   let ch=DB.get('customHours')||[];
   const idx=ch.findIndex(x=>x.empId===empId&&x.date===date);
@@ -11471,8 +11560,13 @@ function tsByEmpSectionHTML(emp, empRows){
     const discBadge = r.hasHoursDiscrepancy
       ? `<span class="review-badge" title="${escHTML(r.discrepancyReason||'')}" style="margin-left:6px">⚠</span>`
       : '';
+    const otUsedBadge = r.rowKind === 'ot'
+      ? (r.used
+        ? `<div style="font-size:9px;color:var(--td);margin-top:2px">Used</div>`
+        : `<div style="font-size:9px;color:var(--rd);margin-top:2px">Not used</div>`)
+      : '';
     const otCell = r.summaryType === 'OT'
-      ? `<input type="number" step="0.25" min="0" class="custom-hrs-input" style="width:100%;box-sizing:border-box;text-align:center;color:var(--rd)" value="${Number(r.hrs||0).toFixed(2)}" onchange="updateOTOverride('${empId}','${r.date}',this.value)" title="Override OT hours directly for this day">`
+      ? `<input type="number" step="0.25" min="0" class="custom-hrs-input" style="width:100%;box-sizing:border-box;text-align:center;color:var(--rd)" value="${Number(r.hrs||0).toFixed(2)}" onchange="updateOTOverride('${empId}','${r.date}',this.value)" title="Override OT hours directly for this day">${otUsedBadge}`
       : '<span style="color:var(--t3)">—</span>';
 
     // Actual clock-in/out — only meaningful for a real shift row. Shows the
@@ -11488,30 +11582,40 @@ function tsByEmpSectionHTML(emp, empRows){
       ? escHTML([r.ciReason, r.coReason].filter(Boolean).join(' / '))
       : '<span style="color:var(--t3)">—</span>';
 
-    // Which delete action (if any) actually removes this row depends on
-    // what's really backing it — a real roster shift, an OT request, an
-    // approved leave request, or nothing per-employee at all (a sick day
-    // with no shift, or an auto-applied public holiday).
+    // Quick-approve right in the table, no need to open the review popup —
+    // same toggleApproved() the popup and Day view both use.
+    const approveCell = r.rowKind === 'shift'
+      ? `<div class="approved-check${r.approved?' checked':''}" style="margin:0 auto 2px" title="Approve this day" onclick="toggleTSByEmpApproved('${empId}','${r.date}',this)">${r.approved?'✓':''}</div>`
+      : '';
+
+    // Which delete/edit action (if any) applies depends on what's really
+    // backing this row — a real roster shift, an OT request, an approved
+    // leave request, or nothing per-employee at all (a sick day with no
+    // shift, or an auto-applied public holiday). Leave/sick/public-holiday
+    // rows also get a "Mark as Ordinary" convenience for when the day was
+    // actually worked, not taken as leave.
     let actionCell;
     if(r.rowKind === 'shift'){
-      actionCell = `<button class="btn btn-sm" style="font-size:9px;padding:2px 6px" onclick="openTSReviewModal('${empId}','${r.date}')" title="Review and edit this day in full">🔍</button> <button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTimesheetDay('${empId}','${r.date}','${escHTML(empName)}')" title="Delete this entire day for this employee">🗑</button>`;
+      actionCell = `${approveCell}<button class="btn btn-sm" style="font-size:9px;padding:2px 6px" onclick="openTSReviewModal('${empId}','${r.date}')" title="Review and edit this day in full">🔍</button> <button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTimesheetDay('${empId}','${r.date}','${escHTML(empName)}')" title="Delete this entire day for this employee">🗑</button>`;
     } else if(r.rowKind === 'ot'){
       actionCell = r.otRequestId
         ? `<button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTSByEmpOT('${r.otRequestId}','${empId}')" title="Cancel this OT request">🗑</button>`
         : `<span style="font-size:9px;color:var(--t3)">—</span>`;
     } else if(r.rowKind === 'leave-request'){
-      actionCell = r.leaveRequestId
-        ? `<button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTSByEmpLeave('${r.leaveRequestId}','${empId}')" title="Cancel this leave request">🗑</button>`
-        : `<span style="font-size:9px;color:var(--t3)">—</span>`;
+      actionCell = `${r.leaveRequestId ? `<button class="btn btn-sm btn-danger" style="font-size:9px;padding:2px 6px" onclick="deleteTSByEmpLeave('${r.leaveRequestId}','${empId}')" title="Cancel this leave request">🗑</button>` : ''}
+        <button class="btn btn-sm" style="font-size:9px;padding:2px 6px;margin-top:2px" onclick="convertTSLeaveToOrdinary('${empId}','${r.date}','${r.leaveRequestId||''}')" title="This day was actually worked, not leave">↺ Ordinary</button>`;
     } else if(r.rowKind === 'sick-noshift'){
-      actionCell = `<span style="font-size:9.5px;color:var(--t3)">Manage via Sick Days</span>`;
+      actionCell = `<span style="font-size:9.5px;color:var(--t3)">Manage via Sick Days</span>
+        <button class="btn btn-sm" style="font-size:9px;padding:2px 6px;margin-top:2px" onclick="convertTSSickToOrdinary('${empId}','${r.date}')" title="This day was actually worked, not sick">↺ Ordinary</button>`;
     } else if(r.rowKind === 'public-holiday'){
-      actionCell = `<span style="font-size:9.5px;color:var(--t3)">Manage via Settings</span>`;
+      actionCell = `<span style="font-size:9.5px;color:var(--t3)">Manage via Settings</span>
+        <button class="btn btn-sm" style="font-size:9px;padding:2px 6px;margin-top:2px" onclick="convertTSPublicHolidayToOrdinary('${empId}','${r.date}')" title="This day was actually worked, not a holiday">↺ Ordinary</button>`;
     } else {
       actionCell = `<span style="font-size:9px;color:var(--t3)">—</span>`;
     }
 
-    return `<tr style="${r.hasHoursDiscrepancy?'background:var(--rl)':''}">
+    const rowBg = r.hasHoursDiscrepancy ? 'background:var(--rl)' : (r.approved ? 'background:#E8F5E9' : '');
+    return `<tr style="${rowBg}">
       <td style="padding:${TS_BYEMP_CELL_PAD}">${r.date}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD}">${r.day}</td>
       <td style="padding:${TS_BYEMP_CELL_PAD}">${r.type}</td>
@@ -11603,6 +11707,15 @@ function renderTSByEmpSection(empId){
 
 async function updateTSByEmpHours(empId, date, val){
   await updateCustomHrs(empId, date, val);
+  renderTSByEmpSection(empId);
+}
+
+// Quick-approve a day straight from the By Employee table, no need to open
+// the review popup — same toggleApproved() the popup/Day view use, which
+// already handles the save; this just refreshes the table afterward so the
+// row's green highlight shows immediately.
+async function toggleTSByEmpApproved(empId, date, btn){
+  await toggleApproved(empId, date, btn);
   renderTSByEmpSection(empId);
 }
 
@@ -12115,19 +12228,33 @@ function buildTSEmployeeRows(ws, we){
       // than re-deriving it from the raw OT request window, so this table
       // and the export can never show different OT hours than the Timesheets
       // day view for the exact same day.
-      if(r.otHrs > 0){
+      //
+      // Shown whenever an OT request was approved for this day — even if it
+      // ended up unused (clocked out before the OT window) — so the manager
+      // can see the OT that was requested/approved, its reason, its approved
+      // window, and whether it was actually used, not just the ones that
+      // ended up paying out hours.
+      if(r.approvedOT || r.otHrs > 0){
         otAccountedFor.add(empId + '|' + ds);
-        const otStart = r.approvedOT?.start || r.s?.end || '';
-        const otEnd = otStart ? addMinutesToTimeStr(otStart, r.otHrs * 60) : (r.approvedOT?.end || '');
+        const used = r.otHrs > 0;
+        const approvedStart = r.approvedOT?.start || '';
+        const approvedEnd = r.approvedOT?.end || '';
+        const usedEnd = (used && approvedStart) ? addMinutesToTimeStr(approvedStart, r.otHrs * 60) : '';
+        const noteParts = [];
+        if(r.approvedOT?.reason) noteParts.push(r.approvedOT.reason);
+        if(r.custom && r.custom.otOverride !== null && r.custom.otOverride !== undefined) noteParts.push('OT manually set by manager');
+        if(r.approvedOT && !used) noteParts.push('Approved but not used — clocked out before OT started');
+        else if(r.approvedOT && used && approvedEnd && usedEnd && usedEnd !== approvedEnd) noteParts.push(`Approved to ${approvedEnd}, only used to ${usedEnd}`);
         byEmp[empId].push({
           date: ds,
           day: dayLabel(ds),
           type: 'OT',
           summaryType: 'OT',
-          start: otStart,
-          end: otEnd,
-          hrs: ROUND30(r.otHrs),
-          notes: (r.custom && r.custom.otOverride !== null && r.custom.otOverride !== undefined) ? 'OT manually set by manager' : '',
+          start: approvedStart,
+          end: approvedEnd,
+          hrs: ROUND30(r.otHrs || 0),
+          notes: noteParts.join(' — '),
+          used,
           rowKind: 'ot',
           empId,
           otRequestId: r.approvedOT?.id || null
@@ -12283,8 +12410,9 @@ function buildTSEmployeeRows(ws, we){
       summaryType: 'OT',
       start: o.start || '',
       end: o.end || '',
-      notes: '',
+      notes: o.reason || '',
       hrs,
+      used: true,
       rowKind: 'ot',
       empId,
       otRequestId: o.id || null

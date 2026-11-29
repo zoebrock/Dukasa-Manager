@@ -12577,6 +12577,11 @@ wkE.setDate(wkE.getDate() + 13);
   const aoa = [];
   const rowMeta = [];
   const discrepancyRowFlags = [];
+  // Live formula cells for each employee's TOTAL row — the breakdown and
+  // grand total recalculate automatically in Excel/Numbers if the Hours
+  // column is edited after export, instead of being frozen at whatever the
+  // numbers were at export time.
+  const formulaCells = [];
 
   aoa.push([fileLabel, '', '', '', '', '', '', '', '']);
   rowMeta.push('title');
@@ -12603,6 +12608,7 @@ wkE.setDate(wkE.getDate() + 13);
     rowMeta.push('header');
     discrepancyRowFlags.push(false);
 
+    const dataStartRow0 = aoa.length; // 0-indexed row of this block's first data row
     empRows.forEach(r => {
       aoa.push([
         r.date,
@@ -12618,6 +12624,7 @@ wkE.setDate(wkE.getDate() + 13);
       rowMeta.push(r.summaryType || r.type);
       discrepancyRowFlags.push(!!r.hasHoursDiscrepancy);
     });
+    const dataEndRow0 = aoa.length - 1; // 0-indexed row of this block's last data row
 
     const ordinary = empRows.filter(r=>r.summaryType === 'Ordinary').reduce((t,r)=>t+Number(r.hrs||0),0);
     const weekend = empRows.filter(r=>r.summaryType === 'Weekend').reduce((t,r)=>t+Number(r.hrs||0),0);
@@ -12627,19 +12634,34 @@ wkE.setDate(wkE.getDate() + 13);
 
     const discrepancyCount = empRows.filter(r => r.hasHoursDiscrepancy).length;
 
+    const totalRow0 = aoa.length; // 0-indexed row this TOTAL row is about to occupy
     aoa.push([
       'TOTAL',
       '',
-      `Ordinary ${ordinary.toFixed(2)}h | Weekend ${weekend.toFixed(2)}h | OT ${ot.toFixed(2)}h | Leave ${leave.toFixed(2)}h`,
-      '',
-      '',
-      '',
+      `Ordinary ${ordinary.toFixed(2)}h`,
+      `Weekend ${weekend.toFixed(2)}h`,
+      `OT ${ot.toFixed(2)}h`,
+      `Leave ${leave.toFixed(2)}h`,
       ROUND30(total),
       '',
       discrepancyCount ? `⚠ ${discrepancyCount} day${discrepancyCount>1?'s':''} to review` : ''
     ]);
     rowMeta.push('total');
     discrepancyRowFlags.push(false);
+
+    // Row/col refs below are 1-indexed A1 notation (XLSX rows are 1-based;
+    // aoa array indices above are 0-based, hence the +1s).
+    const typeCol = 'C', hrsCol = 'G';
+    const dS = dataStartRow0 + 1, dE = dataEndRow0 + 1, tR = totalRow0 + 1;
+    const typeRange = `${typeCol}${dS}:${typeCol}${dE}`;
+    const hrsRange = `${hrsCol}${dS}:${hrsCol}${dE}`;
+    formulaCells.push(
+      { row0: totalRow0, col0: 2, f: `"Ordinary "&TEXT(SUMIF(${typeRange},"Ordinary",${hrsRange}),"0.00")&"h"`, cached: `Ordinary ${ordinary.toFixed(2)}h` },
+      { row0: totalRow0, col0: 3, f: `"Weekend "&TEXT(SUMIF(${typeRange},"Weekend",${hrsRange}),"0.00")&"h"`, cached: `Weekend ${weekend.toFixed(2)}h` },
+      { row0: totalRow0, col0: 4, f: `"OT "&TEXT(SUMIF(${typeRange},"OT",${hrsRange}),"0.00")&"h"`, cached: `OT ${ot.toFixed(2)}h` },
+      { row0: totalRow0, col0: 5, f: `"Leave "&TEXT(${hrsCol}${tR}-SUMIF(${typeRange},"Ordinary",${hrsRange})-SUMIF(${typeRange},"Weekend",${hrsRange})-SUMIF(${typeRange},"OT",${hrsRange}),"0.00")&"h"`, cached: `Leave ${leave.toFixed(2)}h` },
+      { row0: totalRow0, col0: 6, f: `SUM(${hrsRange})`, cached: ROUND30(total), numeric: true }
+    );
 
     aoa.push(['', '', '', '', '', '', '', '', '']);
     rowMeta.push('blank');
@@ -12648,19 +12670,31 @@ wkE.setDate(wkE.getDate() + 13);
 
   const wsSheet = XLSX.utils.aoa_to_sheet(aoa);
 
+  // Each TOTAL row's breakdown now lives in its own cell (C/D/E/F) with a
+  // live formula rather than one merged, static text cell — so no merge
+  // across those columns on a 'total' row anymore.
   wsSheet['!merges'] = [
     { s:{r:0,c:0}, e:{r:0,c:8} }
   ];
 
-  // Merge employee name rows and total description rows.
+  // Merge employee name rows only — total rows no longer merge C:E.
   rowMeta.forEach((m, idx) => {
     if(m === 'employee'){
       wsSheet['!merges'].push({ s:{r:idx,c:0}, e:{r:idx,c:8} });
     }
     if(m === 'total'){
       wsSheet['!merges'].push({ s:{r:idx,c:0}, e:{r:idx,c:1} });
-      wsSheet['!merges'].push({ s:{r:idx,c:2}, e:{r:idx,c:4} });
     }
+  });
+
+  // Write the live formulas computed above onto their cells — each keeps a
+  // cached display value (v) alongside the formula (f) so the file still
+  // shows correct numbers before any spreadsheet app recalculates it.
+  formulaCells.forEach(fc => {
+    const addr = XLSX.utils.encode_cell({ r: fc.row0, c: fc.col0 });
+    wsSheet[addr] = fc.numeric
+      ? { t:'n', v: fc.cached, f: fc.f }
+      : { t:'s', v: fc.cached, f: fc.f };
   });
 
   wsSheet['!cols'] = [
@@ -12704,7 +12738,7 @@ wkE.setDate(wkE.getDate() + 13);
       // date+time serial the moment the user clicks into/edits that cell —
       // stamping in today's date, which is how these columns were ending up
       // full of "2026-10-19 08:30:00" after a manual edit.
-      if((C === 3 || C === 4) && rowMeta[R] !== 'title' && rowMeta[R] !== 'employee' && rowMeta[R] !== 'header'){
+      if((C === 3 || C === 4) && rowMeta[R] !== 'title' && rowMeta[R] !== 'employee' && rowMeta[R] !== 'header' && rowMeta[R] !== 'total'){
         wsSheet[addr].t = 's';
         wsSheet[addr].z = '@';
       }
@@ -12777,7 +12811,7 @@ wkE.setDate(wkE.getDate() + 13);
         };
       }
 
-      if((C === 5 || C === 6) && meta !== 'title' && meta !== 'employee' && meta !== 'header' && meta !== 'blank'){
+      if((C === 5 || C === 6) && meta !== 'title' && meta !== 'employee' && meta !== 'header' && meta !== 'blank' && !(meta === 'total' && C === 5)){
         wsSheet[addr].z = '0.00';
       }
 

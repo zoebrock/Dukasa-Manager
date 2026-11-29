@@ -12656,10 +12656,18 @@ wkE.setDate(wkE.getDate() + 13);
     const typeRange = `${typeCol}${dS}:${typeCol}${dE}`;
     const hrsRange = `${hrsCol}${dS}:${hrsCol}${dE}`;
     formulaCells.push(
-      { row0: totalRow0, col0: 2, f: `"Ordinary "&TEXT(SUMIF(${typeRange},"Ordinary",${hrsRange}),"0.00")&"h"`, cached: `Ordinary ${ordinary.toFixed(2)}h` },
-      { row0: totalRow0, col0: 3, f: `"Weekend "&TEXT(SUMIF(${typeRange},"Weekend",${hrsRange}),"0.00")&"h"`, cached: `Weekend ${weekend.toFixed(2)}h` },
-      { row0: totalRow0, col0: 4, f: `"OT "&TEXT(SUMIF(${typeRange},"OT",${hrsRange}),"0.00")&"h"`, cached: `OT ${ot.toFixed(2)}h` },
-      { row0: totalRow0, col0: 5, f: `"Leave "&TEXT(${hrsCol}${tR}-SUMIF(${typeRange},"Ordinary",${hrsRange})-SUMIF(${typeRange},"Weekend",${hrsRange})-SUMIF(${typeRange},"OT",${hrsRange}),"0.00")&"h"`, cached: `Leave ${leave.toFixed(2)}h` },
+      // Apple Numbers can't import a formula that uses TEXT() at all — it
+      // silently drops the whole formula and freezes the cell at whatever
+      // value it last calculated, which is worse than never having had a
+      // formula. ROUND() avoids TEXT() entirely while still keeping the
+      // "&" concatenation (string coercion via "&" works fine in Numbers);
+      // the only cost is the hours number won't always show 2 decimal
+      // places (e.g. "7.5" instead of "7.50"), which is a fair trade for
+      // the formula actually working.
+      { row0: totalRow0, col0: 2, f: `"Ordinary "&ROUND(SUMIF(${typeRange},"Ordinary",${hrsRange}),2)&"h"`, cached: `Ordinary ${ordinary.toFixed(2)}h` },
+      { row0: totalRow0, col0: 3, f: `"Weekend "&ROUND(SUMIF(${typeRange},"Weekend",${hrsRange}),2)&"h"`, cached: `Weekend ${weekend.toFixed(2)}h` },
+      { row0: totalRow0, col0: 4, f: `"OT "&ROUND(SUMIF(${typeRange},"OT",${hrsRange}),2)&"h"`, cached: `OT ${ot.toFixed(2)}h` },
+      { row0: totalRow0, col0: 5, f: `"Leave "&ROUND(${hrsCol}${tR}-SUMIF(${typeRange},"Ordinary",${hrsRange})-SUMIF(${typeRange},"Weekend",${hrsRange})-SUMIF(${typeRange},"OT",${hrsRange}),2)&"h"`, cached: `Leave ${leave.toFixed(2)}h` },
       { row0: totalRow0, col0: 6, f: `SUM(${hrsRange})`, cached: ROUND30(total), numeric: true }
     );
 

@@ -6766,11 +6766,14 @@ function buildWeeklyALForecastData_(weekStartDs){
     const pharmacistsRosteredCount = staff.filter(s => s.role === 'Pharmacist' && rosteredEmpIds.has(s.id)).length;
     const pharmacistsOnLeave = leaveToday.filter(l => l.role === 'Pharmacist');
 
+    // Pending OT matters just as much for a staffing forecast as approved —
+    // it's cover that might still fall through if never actioned, which is
+    // exactly the kind of gap this forecast exists to surface ahead of time.
     const otToday = otReqs
-      .filter(o => o.date === ds && o.approved === true)
+      .filter(o => o.date === ds && (o.approved === true || o.approved === null || o.approved === undefined))
       .map(o => {
         const emp = staff.find(s => s.id === o.empId);
-        return { name: emp ? (emp.first + ' ' + emp.last) : 'Unknown staff', start: o.start, end: o.end, reason: o.reason || '' };
+        return { name: emp ? (emp.first + ' ' + emp.last) : 'Unknown staff', start: o.start, end: o.end, reason: o.reason || '', approved: o.approved === true };
       });
 
     days.push({
@@ -6787,21 +6790,24 @@ function buildWeeklyALForecastData_(weekStartDs){
 }
 
 function alForecastImpactLine_(day){
-  if (!day.leaveToday.length) return 'No leave scheduled — full team expected.';
   const parts = [];
-  parts.push(`${day.leaveToday.length} staff member${day.leaveToday.length > 1 ? 's' : ''} on approved leave.`);
-  if (day.pharmacistsOnLeave.length) {
-    if (day.pharmacistsRosteredCount === 0) {
-      parts.push(`⚠ No Pharmacist currently rostered this day despite ${day.pharmacistsOnLeave.length} Pharmacist${day.pharmacistsOnLeave.length > 1 ? 's' : ''} on leave — needs cover.`);
-    } else {
-      parts.push(`${day.pharmacistsRosteredCount} Pharmacist${day.pharmacistsRosteredCount > 1 ? 's' : ''} still rostered to cover.`);
+  if (day.leaveToday.length) {
+    parts.push(`${day.leaveToday.length} staff member${day.leaveToday.length > 1 ? 's' : ''} on approved leave.`);
+    if (day.pharmacistsOnLeave.length) {
+      if (day.pharmacistsRosteredCount === 0) {
+        parts.push(`⚠ No Pharmacist currently rostered this day despite ${day.pharmacistsOnLeave.length} Pharmacist${day.pharmacistsOnLeave.length > 1 ? 's' : ''} on leave — needs cover.`);
+      } else {
+        parts.push(`${day.pharmacistsRosteredCount} Pharmacist${day.pharmacistsRosteredCount > 1 ? 's' : ''} still rostered to cover.`);
+      }
     }
-  }
-  if (day.otToday.length) {
-    parts.push(`${day.otToday.length} OT shift${day.otToday.length > 1 ? 's' : ''} already scheduled this day.`);
   } else {
-    parts.push('No OT currently scheduled to help cover this day.');
+    parts.push('No leave scheduled — full team expected.');
   }
+  const approvedOTCount = day.otToday.filter(o => o.approved).length;
+  const pendingOTCount = day.otToday.length - approvedOTCount;
+  if (approvedOTCount) parts.push(`${approvedOTCount} approved OT shift${approvedOTCount > 1 ? 's' : ''} scheduled this day.`);
+  if (pendingOTCount) parts.push(`⚠ ${pendingOTCount} OT request${pendingOTCount > 1 ? 's' : ''} still pending — not yet confirmed.`);
+  if (!day.otToday.length) parts.push('No OT currently scheduled to help cover this day.');
   return parts.join(' ');
 }
 
@@ -6812,7 +6818,7 @@ function buildALForecastEmailHTML_(days, weekStartDs, weekEndDs){
     `).join('') : '<li style="color:#777">No leave scheduled</li>';
 
     const otRows = day.otToday.length ? day.otToday.map(o => `
-      <li>${escHTML(o.name)} — ${escHTML(o.start || '')}–${escHTML(o.end || '')}${o.reason ? ` (${escHTML(o.reason)})` : ''}</li>
+      <li>${escHTML(o.name)} — ${escHTML(o.start || '')}–${escHTML(o.end || '')}${o.reason ? ` (${escHTML(o.reason)})` : ''} — ${o.approved ? '<span style="color:#2E7D32">Approved</span>' : '<span style="color:#B8860B">Pending</span>'}</li>
     `).join('') : '<li style="color:#777">No OT scheduled</li>';
 
     return `
@@ -6829,8 +6835,40 @@ function buildALForecastEmailHTML_(days, weekStartDs, weekEndDs){
     <div style="font-family:Georgia,serif;max-width:620px;margin:0 auto">
       <h2 style="font-size:19px;color:#181816;margin-bottom:4px">Weekly Leave Forecast</h2>
       <div style="font-size:13px;color:#58584e;margin-bottom:18px">${escHTML(FDL(weekStartDs))} – ${escHTML(FDL(weekEndDs))}</div>
+      ${alForecastMultiDaySummaryHTML_(days)}
       ${dayBlocks}
       <div style="font-size:11px;color:#98988f;margin-top:10px">Generated automatically from the Dukasa Manager Portal roster, leave, and OT records.</div>
+    </div>
+  `;
+}
+
+// Quick-glance summary of anyone on leave for more than one day this week —
+// pulled out separately from the day-by-day breakdown below so it's visible
+// at a glance without reading through all 7 days individually.
+function alForecastMultiDaySummaryHTML_(days){
+  const byEmp = {};
+  days.forEach(day => {
+    day.leaveToday.forEach(l => {
+      if(!byEmp[l.empId]) byEmp[l.empId] = { name: l.name, role: l.role, leaveType: l.leaveType, dates: [] };
+      byEmp[l.empId].dates.push(day.ds);
+    });
+  });
+
+  const multiDay = Object.values(byEmp).filter(e => e.dates.length > 1);
+  if(!multiDay.length) return '';
+
+  const rows = multiDay
+    .sort((a,b) => a.name.localeCompare(b.name))
+    .map(e => {
+      const sorted = e.dates.slice().sort();
+      const first = FDS(sorted[0]), last = FDS(sorted[sorted.length-1]);
+      return `<li>${escHTML(e.name)}${e.role?` (${escHTML(e.role)})`:''} — ${escHTML(e.leaveType)}, ${escHTML(first)} – ${escHTML(last)} (${sorted.length} day${sorted.length>1?'s':''})</li>`;
+    }).join('');
+
+  return `
+    <div style="margin-bottom:18px;padding:12px 14px;background:#F5F3EC;border-radius:8px;border:1px solid #e2dcc9">
+      <div style="font-size:13px;font-weight:700;color:#181816;margin-bottom:6px">On leave more than 1 day this week</div>
+      <ul style="margin:0 0 0 18px;padding:0;font-size:12.5px">${rows}</ul>
     </div>
   `;
 }

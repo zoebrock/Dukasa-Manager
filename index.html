@@ -11587,10 +11587,10 @@ function tsByEmpSectionHTML(emp, empRows){
     // Actual clock-in/out — only meaningful for a real shift row. Shows the
     // raw punch time (not the rostered/custom time), with a small flag when
     // it was entered manually rather than tapped on the clock.
-    const ciCell = r.editable
+    const ciCell = (r.editable || r.showClock)
       ? (r.ciTime ? `${escHTML(r.ciTime)}${r.ciManual?' <span title="Manually entered" style="font-size:9px;color:var(--t3)">(manual)</span>':''}` : '<span style="color:var(--t3)">—</span>')
       : '<span style="color:var(--t3)">—</span>';
-    const coCell = r.editable
+    const coCell = (r.editable || r.showClock)
       ? (r.coTime ? `${escHTML(r.coTime)}${r.coManual?' <span title="Manually entered" style="font-size:9px;color:var(--t3)">(manual)</span>':''}` : '<span style="color:var(--t3)">—</span>')
       : '<span style="color:var(--t3)">—</span>';
     const reasonCell = (r.ciReason || r.coReason)
@@ -12353,10 +12353,29 @@ function buildTSEmployeeRows(ws, we){
           start: rosteredStart,
           end: splitPoint,
           hrs: excessHrs,
+          rosteredHrs: ROUND30(Number(r.sHrs || 0)),
           notes: 'Auto-split — hours above the ordinary hours/day setting',
           rowKind: 'shift',
           empId,
-          shiftId: r.s?.id || ''
+          shiftId: r.s?.id || '',
+          // showClock (not editable — the Hours input stays read-only here,
+          // since both split rows share one underlying customHrs value and
+          // an editable input on either would silently clobber the other)
+          // is what makes Clock in/out and the approve checkbox appear —
+          // missing here meant a day that hit this auto-split (custom/
+          // approved hours above the ordinary-hours/day setting, with no
+          // formal OT request) silently lost its clock display and approve
+          // action entirely.
+          showClock: true,
+          ciTime: r.ci?.time || null,
+          ciManual: !!r.ci?.manual,
+          ciReason: r.ci?.reason || '',
+          coTime: r.co?.time || null,
+          coManual: !!r.co?.manual,
+          coReason: r.co?.reason || '',
+          approved: !!r.custom?.approved,
+          hasHoursDiscrepancy: !!r.hasHoursDiscrepancy,
+          discrepancyReason: r.discrepancyReason || ''
         });
         byEmp[empId].push({
           date: ds,
@@ -12366,10 +12385,21 @@ function buildTSEmployeeRows(ws, we){
           start: splitPoint,
           end: rosteredEnd,
           hrs: ordinaryHoursPerDay,
+          rosteredHrs: ROUND30(Number(r.sHrs || 0)),
           notes,
           rowKind: 'shift',
           empId,
-          shiftId: r.s?.id || ''
+          shiftId: r.s?.id || '',
+          showClock: true,
+          ciTime: r.ci?.time || null,
+          ciManual: !!r.ci?.manual,
+          ciReason: r.ci?.reason || '',
+          coTime: r.co?.time || null,
+          coManual: !!r.co?.manual,
+          coReason: r.co?.reason || '',
+          approved: !!r.custom?.approved,
+          hasHoursDiscrepancy: !!r.hasHoursDiscrepancy,
+          discrepancyReason: r.discrepancyReason || ''
         });
         return;
       }

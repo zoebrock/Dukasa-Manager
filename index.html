@@ -9283,9 +9283,9 @@ async function saveLeaveRequest(){
     // before saving the request itself — mirrors the Review & Process flow
     // (processLeave) so a manager lodging and auto-approving a partial-day
     // request here behaves identically to approving a staff-submitted one.
-    // Requires an existing, unadjusted rostered shift for that employee on
-    // that date — applyApprovedPartialLeaveToRoster throws a clear error
-    // otherwise, caught below.
+    // If there's no rostered shift for that employee/date at all,
+    // applyApprovedPartialLeaveToRoster adds the partial leave as its own
+    // standalone segment instead — nothing to shorten, but still applied.
     if(status === 'approved' && isPartial){
       await applyApprovedPartialLeaveToRoster(row);
     }
@@ -9802,9 +9802,33 @@ async function applyApprovedPartialLeaveToRoster(lr){
     if(existingLeaveSegment){
       return;
     }
-    throw new Error(
-      'No unadjusted rostered shift was found for this employee on the partial leave date.'
-    );
+    // No rostered shift to shorten/split that day — add the partial leave
+    // as its own standalone segment instead of refusing. There's nothing to
+    // clamp the requested time against, so it's used exactly as entered.
+    const emp=(DB.get('staff')||[]).find(s=>String(s.id)===String(clean.empId));
+    const leaveNoteNoShift=`Partial leave ${leaveStart}–${leaveEnd} (${clean.type})`;
+    const leaveSegmentNoShift={
+      id:leaveSegmentId,
+      empId:clean.empId,
+      date:clean.from,
+      start:leaveStart,
+      end:leaveEnd,
+      breakMin:0,
+      paidBreakMin:0,
+      role:emp?.role||'',
+      notes:clean.notes||leaveNoteNoShift,
+      published:true,
+      status:clean.type||'Leave',
+      entryType:'leave',
+      leaveType:clean.type||'Leave',
+      leaveReason:clean.notes||'',
+      partialLeaveRequestId:clean.id
+    };
+    shifts.push(leaveSegmentNoShift);
+    await DB.set('shifts',shifts);
+    CACHE['rx3_shifts']=shifts;
+    bumpDataVersion('shifts');
+    return;
   }
 
   const {shift,index}=matching[0];

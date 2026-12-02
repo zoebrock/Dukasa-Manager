@@ -5823,6 +5823,8 @@ async function applyTemplateFromPage(){
   const wkEndStr=FD(wkEnd);
 
   const allStaff=DB.get('staff')||[];
+  const leaveReqs=DB.get('leaveRequests')||[];
+  const publicHolidays=DB.get('publicHolidays')||[];
   let shifts=DB.get('shifts')||[];
 
   // Replace only regular DRAFT shifts in the target week. Published shifts, OT rows,
@@ -5839,17 +5841,42 @@ async function applyTemplateFromPage(){
   shifts = shifts.filter(s => !isRegularDraftInWeek(s));
 
   const createdAt = Date.now();
-  // Skip a row entirely for a staff member whose alternating week-off
-  // pattern makes them unavailable on that specific date (e.g. works Fri one
-  // week, off Fri the next) — otherwise a template always schedules them on
-  // their "normally contracted" day regardless of which week it actually is.
+  // Skip a row entirely for:
+  //  - a staff member whose alternating week-off pattern makes them
+  //    unavailable on that specific date (e.g. works Fri one week, off
+  //    Fri the next);
+  //  - a staff member on APPROVED full-day leave that date (a partial-day
+  //    leave request still needs a shift for the remainder of the day, so
+  //    those are left alone here — they get handled via the normal partial
+  //    leave flow instead);
+  //  - ANY staff on a public holiday date, since the business doesn't
+  //    normally roster shifts that day at all.
+  // Otherwise a generated draft always schedules someone on their
+  // "normally contracted" day regardless of leave or holidays that week.
   let skippedAltWeek = [];
+  let skippedLeave = [];
+  let skippedHoliday = [];
   const newShifts = (t.shifts||[]).map((row, idx)=>{
     const d=new Date(wkStart);d.setDate(wkStart.getDate()+Number(row.dayOfWeek||0));
     const emp=allStaff.find(e=>String(e.id)===String(row.empId));
     const dateStr=FD(d);
+
+    if(publicHolidays.some(h=>h.date===dateStr)){
+      skippedHoliday.push(`${emp?emp.first+' '+emp.last:row.empId} (${DAYS[row.dayOfWeek]})`);
+      return null;
+    }
     if(emp && isAltWeekOff(emp, dateStr)){
       skippedAltWeek.push(`${emp.first} ${emp.last} (${DAYS[row.dayOfWeek]})`);
+      return null;
+    }
+    const onFullLeave = leaveReqs.some(l=>
+      String(l.empId)===String(row.empId) &&
+      l.status==='approved' &&
+      l.from<=dateStr && l.to>=dateStr &&
+      l.requestKind!=='partial_day'
+    );
+    if(onFullLeave){
+      skippedLeave.push(`${emp?emp.first+' '+emp.last:row.empId} (${DAYS[row.dayOfWeek]})`);
       return null;
     }
     return {
@@ -5869,7 +5896,7 @@ async function applyTemplateFromPage(){
     };
   }).filter(s=>s&&s.empId&&s.date&&s.start&&s.end);
 
-  if(!newShifts.length && !skippedAltWeek.length){alert('This template has no valid shift rows to apply.');return;}
+  if(!newShifts.length && !skippedAltWeek.length && !skippedLeave.length && !skippedHoliday.length){alert('This template has no valid shift rows to apply.');return;}
 
   shifts.push(...newShifts);
   await DB.set('shifts',shifts);
@@ -5878,7 +5905,11 @@ async function applyTemplateFromPage(){
   applyingTemplateId=null;
   renderRoster();
   renderDashboard();
-  alert(`Template "${t.name}" applied as ${newShifts.length} draft shift(s).${removedDrafts>0?' Replaced '+removedDrafts+' existing draft shift(s).':''}${skippedAltWeek.length?'\n\nSkipped (alternating week-off): '+skippedAltWeek.join(', '):''}`);
+  alert(`Template "${t.name}" applied as ${newShifts.length} draft shift(s).`+
+    (removedDrafts>0?' Replaced '+removedDrafts+' existing draft shift(s).':'')+
+    (skippedHoliday.length?'\n\nSkipped (public holiday): '+skippedHoliday.join(', '):'')+
+    (skippedLeave.length?'\n\nSkipped (on approved leave): '+skippedLeave.join(', '):'')+
+    (skippedAltWeek.length?'\n\nSkipped (alternating week-off): '+skippedAltWeek.join(', '):''));
 }
 
 // OT TRACKER

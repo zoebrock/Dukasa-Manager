@@ -1068,6 +1068,7 @@ function isPublishedShift(shift){
             <option value="role">Sort: Role</option>
           </select>
           <button class="btn btn-sm" onclick="SP('templates')">Templates</button>
+          <button class="btn btn-sm" onclick="fillWeekFromContracts()" title="Add draft shifts to this week straight from everyone's current contracted hours">Fill from contracts</button>
           <button class="btn btn-sm" id="bulk-select-btn" onclick="toggleBulkShiftMode()">Select</button>
           <button class="btn btn-sm btn-ghost" style="color:var(--rd)" onclick="deleteDuplicateShiftRows()">Clean dupes</button>
           <button class="btn btn-danger btn-sm" id="bulk-delete-btn" onclick="openBulkDeleteShifts()" style="display:none">Delete selected</button>
@@ -5906,6 +5907,105 @@ async function applyTemplateFromPage(){
   renderRoster();
   renderDashboard();
   alert(`Template "${t.name}" applied as ${newShifts.length} draft shift(s).`+
+    (removedDrafts>0?' Replaced '+removedDrafts+' existing draft shift(s).':'')+
+    (skippedHoliday.length?'\n\nSkipped (public holiday): '+skippedHoliday.join(', '):'')+
+    (skippedLeave.length?'\n\nSkipped (on approved leave): '+skippedLeave.join(', '):'')+
+    (skippedAltWeek.length?'\n\nSkipped (alternating week-off): '+skippedAltWeek.join(', '):''));
+}
+
+// Fills the week currently open in the roster with draft shifts built
+// straight from everyone's live contracted hours — no saved template
+// involved at all. Unlike the template flow (generate → save → apply),
+// this reads contractPerDay directly every time it's run, so it never
+// goes stale as staff resign, new staff start, or someone's hours change —
+// there's nothing to remember to update. Same skip rules as applying a
+// template: public holidays, approved full-day leave, and alternating
+// week-off all leave that staff member/day without a draft shift.
+async function fillWeekFromContracts(){
+  if(!currentWeekStart) return;
+  const wkStart = new Date(currentWeekStart);
+  const wkStartStr = FD(wkStart);
+  const wkEnd = new Date(wkStart); wkEnd.setDate(wkEnd.getDate()+6);
+  const wkEndStr = FD(wkEnd);
+
+  if(!confirm(`Fill ${FDISP(wkStart)} – ${FDISP(wkEnd)} with draft shifts from everyone's current contracted hours?\n\nExisting DRAFT shifts in this week will be replaced (published shifts, OT and leave rows are left alone).`)) return;
+
+  const allStaff = DB.get('staff') || [];
+  const leaveReqs = DB.get('leaveRequests') || [];
+  const publicHolidays = DB.get('publicHolidays') || [];
+  let shifts = DB.get('shifts') || [];
+
+  const isRegularDraftInWeek = s =>
+    s.date >= wkStartStr &&
+    s.date <= wkEndStr &&
+    !s.published &&
+    !s.isOT &&
+    s.entryType !== 'leave' &&
+    s.entry_type !== 'leave';
+
+  const removedDrafts = shifts.filter(isRegularDraftInWeek).length;
+  shifts = shifts.filter(s => !isRegularDraftInWeek(s));
+
+  const createdAt = Date.now();
+  let created = 0, skippedAltWeek = [], skippedLeave = [], skippedHoliday = [];
+
+  for(let i=0;i<7;i++){
+    const d = new Date(wkStart); d.setDate(wkStart.getDate()+i);
+    const dateStr = FD(d);
+    const dayKey = DAYS[i];
+    const isHoliday = publicHolidays.some(h=>h.date===dateStr);
+
+    allStaff.forEach(emp=>{
+      const pd = emp.contractPerDay && emp.contractPerDay[dayKey];
+      if(!pd || !pd.on) return; // not contracted to work this weekday at all
+
+      if(isHoliday){
+        skippedHoliday.push(`${emp.first} ${emp.last} (${dayKey})`);
+        return;
+      }
+      if(isAltWeekOff(emp, dateStr)){
+        skippedAltWeek.push(`${emp.first} ${emp.last} (${dayKey})`);
+        return;
+      }
+      const onFullLeave = leaveReqs.some(l=>
+        String(l.empId)===String(emp.id) &&
+        l.status==='approved' &&
+        l.from<=dateStr && l.to>=dateStr &&
+        l.requestKind!=='partial_day'
+      );
+      if(onFullLeave){
+        skippedLeave.push(`${emp.first} ${emp.last} (${dayKey})`);
+        return;
+      }
+
+      shifts.push({
+        id:'sh-fill-'+createdAt+'-'+emp.id+'-'+i+'-'+Math.random().toString(36).slice(2,8),
+        empId:emp.id,
+        date:dateStr,
+        start:pd.start||'09:00',
+        end:pd.end||'17:00',
+        breakMin:parseInt(pd.break)||30,
+        paidBreakMin:30,
+        role:emp.role||'',
+        notes:'',
+        published:false,
+        status:'draft',
+        entryType:'shift'
+      });
+      created++;
+    });
+  }
+
+  if(!created && !skippedAltWeek.length && !skippedLeave.length && !skippedHoliday.length){
+    alert('No contracted hours found for this week. Please set contracted hours for staff members in their profiles first.');
+    return;
+  }
+
+  await DB.set('shifts',shifts);
+  CACHE['rx3_shifts']=shifts;
+  renderRoster();
+  renderDashboard();
+  alert(`Filled the week with ${created} draft shift(s) from contracted hours.`+
     (removedDrafts>0?' Replaced '+removedDrafts+' existing draft shift(s).':'')+
     (skippedHoliday.length?'\n\nSkipped (public holiday): '+skippedHoliday.join(', '):'')+
     (skippedLeave.length?'\n\nSkipped (on approved leave): '+skippedLeave.join(', '):'')+

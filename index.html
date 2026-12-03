@@ -13818,7 +13818,9 @@ const DEFAULT_SMS_TEMPLATES = {
   leave_decision_declined: `Hey {{first_name}}, your {{leave_type}} request for {{date_range}} was declined.{{reason_suffix}} Please contact your manager if you have questions. {{link}}`,
   leave_updated: `Hey {{first_name}}, your {{leave_type}} request has been updated by management — now {{date_range}}{{status_suffix}}. View details in the Staff Portal: {{link}}`,
   chat_message: `Hey {{first_name}}! You have a new Dukasa message. Please make sure you acknowledge and reply ASAP. {{link}}`,
-  chat_manager_notify: `Hey {{manager_first_name}}! New message from {{sender_name}} in {{chat_label}} — Dukasa Manager Portal.`
+  chat_manager_notify: `Hey {{manager_first_name}}! New message from {{sender_name}} in {{chat_label}} — Dukasa Manager Portal.`,
+  ot_request_manager_notify: `Hey {{manager_first_name}}! {{staff_name}} just requested OT for {{date}} ({{start}}–{{end}}) — Dukasa Manager Portal.`,
+  ot_decline_manager_notify: `Hey {{manager_first_name}}! {{staff_name}} declined the OT you requested for {{date}} ({{start}}–{{end}}) — Dukasa Manager Portal.`
 };
 
 const SMS_TEMPLATE_LABELS = {
@@ -13832,7 +13834,9 @@ const SMS_TEMPLATE_LABELS = {
   leave_decision_declined: 'Leave request declined',
   leave_updated: 'Leave request updated (still pending)',
   chat_message: 'Chat: direct message or @mention',
-  chat_manager_notify: "Chat: notify manager (Zoe) of every message"
+  chat_manager_notify: "Chat: notify manager (Zoe) of every message",
+  ot_request_manager_notify: 'OT: notify manager (Zoe) when staff request OT',
+  ot_decline_manager_notify: 'OT: notify manager (Zoe) when staff decline manager-requested OT'
 };
 
 const SMS_TEMPLATE_TOKENS = {
@@ -13846,7 +13850,9 @@ const SMS_TEMPLATE_TOKENS = {
   leave_decision_declined: ['first_name','leave_type','date_range','reason_suffix','link'],
   leave_updated: ['first_name','leave_type','date_range','status_suffix','link'],
   chat_message: ['first_name','link'],
-  chat_manager_notify: ['manager_first_name','sender_name','chat_label']
+  chat_manager_notify: ['manager_first_name','sender_name','chat_label'],
+  ot_request_manager_notify: ['manager_first_name','staff_name','date','start','end'],
+  ot_decline_manager_notify: ['manager_first_name','staff_name','date','start','end']
 };
 
 function getSmsTemplates(){

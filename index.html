@@ -11200,9 +11200,44 @@ if (s.entryType === 'leave' || s.entry_type === 'leave') {
       s = {...s, start: s.otOriginalStart || s.start, end: s.otOriginalEnd || s.end};
     }
     const sHrs=SH(s);
-    const ci=ce.find(e=>e.empId===s.empId&&e.date===ds&&e.type==='clock-in');
-    const co=ce.find(e=>e.empId===s.empId&&e.date===ds&&e.type==='clock-out');
-    const breakInfo=breakSessionsForDay(s.empId,ds,ce);
+
+    // A mid-day partial leave produces TWO (or more) separate working shift
+    // rows for the same employee/date — e.g. 9-12 and 2-5 either side of a
+    // 12-2 leave window. Blindly taking the FIRST clock-in/clock-out event
+    // for this empId+date (as a plain .find() does) means every segment on
+    // such a day ends up reading the SAME pair of events — the real clock
+    // events for the other segment(s) are silently ignored, so hours come
+    // out duplicated on one row and missing entirely on the other. Where
+    // more than one working shift exists this day, prefer the event the
+    // Dukasa Clock tagged with this segment's own shiftId, falling back to
+    // whichever untagged event's time most closely matches this segment's
+    // start/end (for events recorded before that tagging existed).
+    const sameDaySegments=dayShifts.filter(x=>
+      String(x.empId)===String(s.empId) &&
+      !(x.entryType==='leave'||x.entry_type==='leave') &&
+      !x.isOT
+    );
+    const multiSegmentDay=sameDaySegments.length>1;
+    function pickClockEvent_(type){
+      const sameTypeEvents=ce.filter(e=>e.empId===s.empId&&e.date===ds&&e.type===type);
+      if(!multiSegmentDay) return sameTypeEvents[0];
+      const tagged=sameTypeEvents.find(e=>String(e.shiftId||'')===String(s.id));
+      if(tagged) return tagged;
+      if(!sameTypeEvents.length) return undefined;
+      const target=type==='clock-in'?s.start:s.end;
+      return [...sameTypeEvents].sort((a,b)=>Math.abs(MD(target,a.time)||0)-Math.abs(MD(target,b.time)||0))[0];
+    }
+    const ci=pickClockEvent_('clock-in');
+    const co=pickClockEvent_('clock-out');
+    let breakInfo=breakSessionsForDay(s.empId,ds,ce);
+    // Likewise, the day's break budget is shared across all of today's
+    // segments (same as the Dukasa Clock's own break allowance), but a
+    // break taken during ONE segment must only be deducted from THAT
+    // segment's hours — not from every segment on a split day.
+    if(multiSegmentDay && ci && co){
+      const scopedSessions=breakInfo.sessions.filter(sess=>sess.startEvent.time>=ci.time && sess.startEvent.time<=co.time);
+      breakInfo={...breakInfo, sessions:scopedSessions, totalMin:scopedSessions.reduce((sum,sess)=>sum+sess.mins,0)};
+    }
     const isSick=sd.find(sk=>sk.empId===s.empId&&sk.date===ds);
     // A partial-day leave request must NOT force this row into the full-day
     // leave branch below — its leave portion is already represented by its

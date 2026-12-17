@@ -8300,6 +8300,22 @@ function staffLeaveSummary(empId){
   function partialCountForType(type, from, to){
     return leaveReqs.filter(l=>l.type===type&&l.requestKind==='partial_day'&&l.from>=from&&l.from<=to).length;
   }
+  // Upcoming — ALL approved leave types (not just Annual), from today
+  // onward, so this one tile answers "how much leave do they still have
+  // coming up" regardless of type, matching the "Upcoming approved leave"
+  // list shown lower down.
+  const today=FD(now);
+  function daysForAnyType(from, to){
+    return leaveReqs.filter(l=>l.requestKind!=='partial_day'&&l.from&&l.to&&!(l.to<from||l.from>to))
+      .reduce((sum,l)=>{
+        const f=l.from<from?from:l.from;
+        const t=l.to>to?to:l.to;
+        return sum+dateRangeInclusive(f,t).length;
+      },0);
+  }
+  function partialCountAnyType(from, to){
+    return leaveReqs.filter(l=>l.requestKind==='partial_day'&&l.from>=from&&l.from<=to).length;
+  }
 
   return {
     year: now.getFullYear(),
@@ -8308,7 +8324,9 @@ function staffLeaveSummary(empId){
     alAllTime: daysForType('Annual Leave', '0000-01-01', '9999-12-31'),
     alPartialAllTime: partialCountForType('Annual Leave', '0000-01-01', '9999-12-31'),
     slThisYear: sickDays.filter(s=>s.date>=yearStart&&s.date<=yearEnd).length,
-    slAllTime: sickDays.length
+    slAllTime: sickDays.length,
+    upcomingDays: daysForAnyType(today, '9999-12-31'),
+    upcomingPartial: partialCountAnyType(today, '9999-12-31')
   };
 }
 
@@ -8318,7 +8336,7 @@ function staffLeaveSummaryHTML(empId){
     <div class="sc"><div class="sl">Annual leave — ${s.year}</div><div class="sv">${s.alThisYear}d${s.alPartialThisYear?' +'+s.alPartialThisYear+' partial':''}</div></div>
     <div class="sc"><div class="sl">Annual leave — all time</div><div class="sv">${s.alAllTime}d${s.alPartialAllTime?' +'+s.alPartialAllTime+' partial':''}</div></div>
     <div class="sc"><div class="sl">Sick leave — ${s.year}</div><div class="sv">${s.slThisYear}d</div></div>
-    <div class="sc"><div class="sl">Sick leave — all time</div><div class="sv">${s.slAllTime}d</div></div>
+    <div class="sc"><div class="sl">Upcoming leave</div><div class="sv" style="color:var(--td)">${s.upcomingDays}d${s.upcomingPartial?' +'+s.upcomingPartial+' partial':''}</div></div>
   </div>`;
 }
 

@@ -8322,6 +8322,24 @@ function staffLeaveSummaryHTML(empId){
   </div>`;
 }
 
+// Shared by the staff edit modal's Leave tab AND the approve/decline review
+// popup — approved leave still ahead of (or spanning) today, soonest first.
+// `excludeId` leaves out the request currently being reviewed itself (it's
+// shown separately up top there, and isn't "upcoming" relative to itself).
+function staffUpcomingLeaveHTML(empId, excludeId){
+  const today=FD(new Date());
+  const leaveReqs=(DB.get('leaveRequests')||[]).filter(l=>l.empId===empId);
+  const upcoming=leaveReqs
+    .filter(l=>l.status==='approved'&&l.to>=today&&String(l.id)!==String(excludeId||''))
+    .sort((a,b)=>a.from.localeCompare(b.from));
+  if(!upcoming.length) return '';
+  return '<div style="font-size:10px;font-weight:600;color:var(--td);margin:8px 0 5px">UPCOMING APPROVED LEAVE</div>'+
+    upcoming.map(lr=>{
+      const isNow=lr.from<=today&&lr.to>=today;
+      return `<div class="lcard"><div class="lcard-h"><div><strong>${lr.type}</strong> · ${FDSY(lr.from)}–${FDSY(lr.to)}</div><div style="display:flex;gap:4px"><span class="badge bg">${isNow?'In progress':'Approved'}</span><button class="btn btn-sm" onclick="openEditLeaveModal('${lr.id}')">Edit</button></div></div>${lr.notes?`<div style="font-size:11px;color:var(--t2)">${lr.notes}</div>`:''}<div style="font-size:10px;color:var(--td)">✓ Synced to roster &amp; leave tracker</div></div>`;
+    }).join('');
+}
+
 function staffLeaveHTML(empId){
   const leaveReqs=(DB.get('leaveRequests')||[]).filter(l=>l.empId===empId).sort((a,b)=>b.submitted?.localeCompare(a.submitted||'')||0);
   const sickDays=(DB.get('sickDays')||[]).filter(s=>s.empId===empId);
@@ -8333,11 +8351,11 @@ function staffLeaveHTML(empId){
   // sorted soonest-first — otherwise it only ever showed up buried in
   // "Archived" sorted by submission date, with nothing distinguishing it
   // from leave that's already been and gone.
-  const upcoming=leaveReqs.filter(l=>l.status==='approved'&&l.to>=today).sort((a,b)=>a.from.localeCompare(b.from));
-  const upcomingIds=new Set(upcoming.map(l=>l.id));
+  const upcomingHTML=staffUpcomingLeaveHTML(empId);
+  const upcomingIds=new Set(leaveReqs.filter(l=>l.status==='approved'&&l.to>=today).map(l=>l.id));
   const archived=leaveReqs.filter(l=>l.status!=='pending'&&!upcomingIds.has(l.id));
   if(pending.length){html+='<div style="font-size:10px;font-weight:600;color:var(--t2);margin-bottom:5px">PENDING — ACTION REQUIRED</div>';html+=pending.map(lr=>`<div class="lcard"><div class="lcard-h"><div><strong>${lr.type}</strong> · ${FDSY(lr.from)}–${FDSY(lr.to)}</div><div style="display:flex;gap:4px"><span class="badge ba">Pending</span><button class="btn btn-sm" onclick="openEditLeaveModal('${lr.id}')">Edit</button></div></div>${lr.notes?`<div style="font-size:11px;color:var(--t2)">${lr.notes}</div>`:''}<button class="btn btn-sm btn-primary" style="margin-top:5px" onclick="openLeaveReview('${lr.id}')">Review</button></div>`).join('');}
-  if(upcoming.length){html+='<div style="font-size:10px;font-weight:600;color:var(--td);margin:8px 0 5px">UPCOMING APPROVED LEAVE</div>';html+=upcoming.map(lr=>{const isNow=lr.from<=today&&lr.to>=today;return`<div class="lcard"><div class="lcard-h"><div><strong>${lr.type}</strong> · ${FDSY(lr.from)}–${FDSY(lr.to)}</div><div style="display:flex;gap:4px"><span class="badge bg">${isNow?'In progress':'Approved'}</span><button class="btn btn-sm" onclick="openEditLeaveModal('${lr.id}')">Edit</button></div></div>${lr.notes?`<div style="font-size:11px;color:var(--t2)">${lr.notes}</div>`:''}<div style="font-size:10px;color:var(--td)">✓ Synced to roster &amp; leave tracker</div></div>`;}).join('');}
+  html+=upcomingHTML;
   if(archived.length){html+='<div style="font-size:10px;font-weight:600;color:var(--t2);margin:8px 0 5px">ARCHIVED</div>';html+=archived.map(lr=>{const bc={approved:'bg',declined:'br'}[lr.status]||'ba';return`<div class="lcard"><div class="lcard-h"><div>${lr.type} · ${FDSY(lr.from)}–${FDSY(lr.to)}</div><div style="display:flex;gap:4px"><span class="badge ${bc}">${lr.status}</span><button class="btn btn-sm" onclick="openEditLeaveModal('${lr.id}')">Edit</button></div></div>${lr.status==='approved'?'<div style="font-size:10px;color:var(--td)">✓ Synced to roster &amp; leave tracker</div>':''}</div>`;}).join('');}
   if(!leaveReqs.length&&!sickDays.length) html+='<p style="color:var(--t2);font-size:12px">No leave history.</p>';
   return html;
@@ -9834,7 +9852,8 @@ function openLeaveReview(id){
     </div>`:''}
     ${pharmacistWarn}
     ${conflicts.length?`<div class="alert aw" style="font-size:11px">⚠ ${conflicts.length} rostered shift(s) exist during this period.</div>`:''}
-    <div class="alert ai" style="font-size:11px">Approving syncs leave to the roster and leave tracker. Partial-day leave automatically adjusts the rostered shift and recalculates its break.</div>`;
+    <div class="alert ai" style="font-size:11px">Approving syncs leave to the roster and leave tracker. Partial-day leave automatically adjusts the rostered shift and recalculates its break.</div>
+    ${emp?staffUpcomingLeaveHTML(emp.id,lr.id):''}`;
   OM('m-leave-review');
   // Reset denial reason field each time modal opens
   const wrap=document.getElementById('lr-denial-reason-wrap');

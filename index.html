@@ -6737,7 +6737,23 @@ async function approveShiftAdjustment(id){
     const r = reqs[idx];
 
     const shifts = DB.get('shifts') || [];
-    const shift = shifts.find(s => s.id === r.shiftId);
+    let shift = shifts.find(s => s.id === r.shiftId);
+    if (!shift){
+      // The exact row this request was made against no longer exists under
+      // that id — e.g. an approved leave request that fully covered this
+      // day replaced or removed the original shift row (applyApprovedPartialLeaveToRoster
+      // splices it out entirely when leave consumes the whole shift), or the
+      // roster for that day was otherwise regenerated since the request was
+      // submitted. Fall back to whichever current working shift this staff
+      // member has on the requested date — that's what the adjustment is
+      // really asking to change — instead of failing outright.
+      shift = shifts.find(s =>
+        String(s.empId) === String(r.empId) &&
+        String(s.date) === String(r.date) &&
+        !s.isOT && !s.is_ot &&
+        s.entryType !== 'leave' && s.entry_type !== 'leave'
+      );
+    }
     if (!shift){
       alert('Could not find the original shift on the roster — it may have been deleted or changed since this request was made. Please check the roster and adjust manually if needed.');
       return;

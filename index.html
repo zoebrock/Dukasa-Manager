@@ -13916,7 +13916,8 @@ const DEFAULT_SMS_TEMPLATES = {
   chat_message: `Hey {{first_name}}! You have a new Dukasa message. Please make sure you acknowledge and reply ASAP. {{link}}`,
   chat_manager_notify: `Hey {{manager_first_name}}! New message from {{sender_name}} in {{chat_label}} — Dukasa Manager Portal.`,
   ot_request_manager_notify: `Hey {{manager_first_name}}! {{staff_name}} just requested OT for {{date}} ({{start}}–{{end}}) — Dukasa Manager Portal.`,
-  ot_decline_manager_notify: `Hey {{manager_first_name}}! {{staff_name}} declined the OT you requested for {{date}} ({{start}}–{{end}}) — Dukasa Manager Portal.`
+  ot_decline_manager_notify: `Hey {{manager_first_name}}! {{staff_name}} declined the OT you requested for {{date}} ({{start}}–{{end}}) — Dukasa Manager Portal.`,
+  running_late_manager_notify: `Hey {{manager_first_name}}! {{staff_name}} is running late today, ETA {{eta}}. Reason: {{reason}} — Dukasa Manager Portal.`
 };
 
 const SMS_TEMPLATE_LABELS = {
@@ -13932,7 +13933,8 @@ const SMS_TEMPLATE_LABELS = {
   chat_message: 'Chat: direct message or @mention',
   chat_manager_notify: "Chat: notify manager (Zoe) of every message",
   ot_request_manager_notify: 'OT: notify manager (Zoe) when staff request OT',
-  ot_decline_manager_notify: 'OT: notify manager (Zoe) when staff decline manager-requested OT'
+  ot_decline_manager_notify: 'OT: notify manager (Zoe) when staff decline manager-requested OT',
+  running_late_manager_notify: 'Running late: notify manager (Zoe) when a staff member reports running late'
 };
 
 const SMS_TEMPLATE_TOKENS = {
@@ -13948,7 +13950,8 @@ const SMS_TEMPLATE_TOKENS = {
   chat_message: ['first_name','link'],
   chat_manager_notify: ['manager_first_name','sender_name','chat_label'],
   ot_request_manager_notify: ['manager_first_name','staff_name','date','start','end'],
-  ot_decline_manager_notify: ['manager_first_name','staff_name','date','start','end']
+  ot_decline_manager_notify: ['manager_first_name','staff_name','date','start','end'],
+  running_late_manager_notify: ['manager_first_name','staff_name','eta','reason']
 };
 
 function getSmsTemplates(){
